@@ -79,7 +79,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "2.8"
+VERSION = "2.9"
 SIDE = "#101217"
 
 
@@ -636,9 +636,25 @@ class App(ctk.CTk):
                      font=font(11), text_color="#E8B04A", anchor="w", justify="left", wraplength=780).pack(
             fill="x", padx=18, pady=(10, 4))
 
+    def run_ocr(self):
+        v = self.video_var.get().strip()
+        if not v or not Path(v).exists():
+            messagebox.showinfo("Хадмал унших", "Эхлээд кино файлаа сонгоно уу.")
+            return
+        if self.proc:
+            return
+        self.tabs.set("Дубляж")
+        self.write("Видеон дээрх хадмалыг уншиж байна (2 цагийн кинонд ~15–25 мин)...\n")
+        self._launch(engine_cmd("tools") + ["ocr", "--video", v])
+
     def _build_dub(self, tab):
         self._file_row(tab, "Хадмал", self.srt_var, self.pick_srt,
-                       "Заавал биш — байхгүй бол ярианаас нь сонсож бичнэ", pady=(4, 10))
+                       "Заавал биш — байхгүй бол ярианаас нь сонсож бичнэ", pady=(4, 4))
+        orow = ctk.CTkFrame(tab, fg_color="transparent"); orow.pack(fill="x", padx=18, pady=(0, 10))
+        ctk.CTkButton(orow, text="🔍  Видеон дээрх хадмалыг унших", height=30, fg_color="#2F6FDB",
+                      hover_color="#2558B0", font=font(12, "bold"), command=self.run_ocr).pack(side="left", padx=(70, 0))
+        ctk.CTkLabel(orow, text="Дүрсэнд шатаасан англи/хятад хадмалыг уншиж SRT болгоно (үнэгүй)",
+                     font=font(11), text_color=TEXT_DIM).pack(side="left", padx=10)
         l, r = self._cols(tab)
         self.len_seg = self._seg(l, "Хэмжээ", ["Туршилт (10 мин)", "Бүтэн кино"])
         self.mode_seg = self._seg(l, "Эх дуу", ["Намсгах (хурдан)", "Арилгах (удаан)"])
@@ -1131,6 +1147,9 @@ class App(ctk.CTk):
         return out
 
     def watch(self, select_path=None):
+        if select_path and str(select_path).lower().endswith(".srt"):
+            open_path(select_path)
+            return
         files = self.media_files()
         if not files:
             messagebox.showinfo("Үзэх", "Эхлээд кино файлаа сонгоно уу.")
@@ -1436,7 +1455,7 @@ class App(ctk.CTk):
             self.pct_lbl.configure(text=f"{m.group(1)} / {m.group(2)}")
         if "Demucs" in clean:
             self.step_lbl.configure(text="Эх яриаг хөгжмөөс салгаж байна (удаан)")
-        m = re.search(r"Бэлэн:\s*(.+\.(?:mp4|png))", clean)
+        m = re.search(r"Бэлэн:\s*(.+\.(?:mp4|png|srt))", clean)
         if m:
             self.output = m.group(1).strip()
 
@@ -1453,6 +1472,10 @@ class App(ctk.CTk):
             if out.with_suffix(".srt").exists():
                 self.srt_var.set(str(out.with_suffix(".srt")))
             self.write("\n→ Кино сонгогдлоо. «Дубляж» цэс рүү ороод «Дубляж хийх» дарна уу.\n")
+        if code == 0 and self.output and self.output.lower().endswith(".srt"):
+            self.srt_var.set(self.output)
+            self.write("\n→ Хадмал бэлэн боллоо. «Дубляж хийх» дарахад үүнийг ашиглана.\n"
+                       "   Шалгах бол файлыг Notepad-оор нээж болно.\n")
         if code == 0 and self.output:
             self.bar.set(1)
             self.step_lbl.configure(text="✓ Дууслаа!", text_color=GOOD)

@@ -610,6 +610,141 @@ def glob_escape(s):
     return "".join("[" + c + "]" if c in "[]*?" else c for c in s)
 
 
+# ---------------------------------------------------------------- шатаасан хадмал унших (OCR)
+def _ocr_engine():
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+        eng = RapidOCR()
+        return lambda img: [t[1] for t in (eng(img)[0] or []) if len(t) > 2 and t[2] > 0.5]
+    except ImportError:
+        pass
+    try:
+        from rapidocr import RapidOCR
+        eng = RapidOCR()
+        return lambda img: [t for t, sc in zip(eng(img).txts or [], eng(img).scores or []) if sc > 0.5]
+    except ImportError:
+        pass
+    if getattr(sys, "frozen", False):
+        raise RuntimeError("OCR хэрэгсэл энэ хувилбарт алга.")
+    log("      OCR хэрэгсэл (RapidOCR) суулгаж байна, нэг удаа...")
+    r = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "rapidocr_onnxruntime"],
+                       capture_output=True, **NOWIN)
+    if r.returncode != 0:
+        raise RuntimeError("RapidOCR суулгаж чадсангүй (интернэт?)")
+    import importlib
+    importlib.invalidate_caches()
+    from rapidocr_onnxruntime import RapidOCR
+    eng = RapidOCR()
+    return lambda img: [t[1] for t in (eng(img)[0] or []) if len(t) > 2 and t[2] > 0.5]
+
+
+def _text_mask(g):
+    """Хадмал шиг (тод үсэг + бараан хүрээ) пикселийн маск."""
+    bright = g > 205
+    dark = g < 70
+    near = dark.copy()
+    for dy, dx in ((0, 2), (0, -2), (2, 0), (-2, 0)):
+        near |= np.roll(np.roll(dark, dy, 0), dx, 1)
+    return bright & near
+
+
+def _merge_ocr(tb, tr):
+    """Хоёр уншлагыг нэгтгэнэ: tb — зай зөв, tr — заримдаа илүү үсэг олдог."""
+    if not tb:
+        return tr
+    nb, nr = tb.replace(" ", ""), tr.replace(" ", "")
+    if len(nr) > len(nb) and nb:
+        if nr.endswith(nb):
+            return nr[:len(nr) - len(nb)] + " " + tb
+        if nr.startswith(nb):
+            return tb + " " + nr[len(nb):]
+    return tb
+
+
+def cmd_ocr(a):
+    d, W, H, _ = probe(a.video)
+    FPS, CW = 4, 640
+    band = a.band                                   # доод хэсгийн хувь
+    ch = int(round(H * band / W * CW / 2)) * 2      # тайрсан хэсгийн өндөр (CW өргөнд)
+    log(f"• 1/3 Дүрсний доод {int(band * 100)}%-аас хадмал хайж байна ({d / 60:.0f} мин)...")
+    p = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(a.video), "-an", "-vf",
+                          f"fps={FPS},crop=iw:ih*{band}:0:ih*{1 - band},scale={CW}:{ch},format=gray",
+                          "-f", "rawvideo", "-"], stdout=subprocess.PIPE, **NOWIN)
+    fsz = CW * ch
+    events, cur, k, last_pct = [], None, 0, -1
+    total = max(1, int(d * FPS))
+    while True:
+        buf = p.stdout.read(fsz)
+        if len(buf) < fsz:
+            break
+        g = np.frombuffer(buf, np.uint8).reshape(ch, CW)
+        m = _text_mask(g)
+        m[:, :CW // 12] = False                      # ирмэгийн чимээг хасах
+        m[:, -CW // 12:] = False
+        n = int(m.sum())
+        t = k / FPS
+        has = n > 80
+        if cur is not None:
+            inter = int((m & cur["mask"]).sum())
+            same = has and inter > 0.45 * max(n, cur["n"])
+            if same:
+                cur["end"] = t + 1 / FPS
+                cur["frames"] += 1
+                if n > cur["best_n"]:
+                    cur["best"], cur["best_n"] = g.copy(), n
+            else:
+                events.append(cur)
+                cur = None
+        if cur is None and has:
+            cur = {"start": t, "end": t + 1 / FPS, "mask": m, "n": n, "best": g.copy(), "best_n": n, "frames": 1}
+        k += 1
+        pct = int(k * 100 / total)
+        if pct != last_pct and pct % 2 == 0:
+            last_pct = pct
+            log(f"      {min(pct, 99)}/100")
+    if cur is not None:
+        events.append(cur)
+    p.wait()
+    events = [e for e in events if e["frames"] >= 2]
+    if not events:
+        raise RuntimeError("Дүрсэн дээр хадмал олдсонгүй. Хадмал дээд хэсэгт байвал эсвэл өнгөт бол таньж чадахгүй.")
+    log(f"• 2/3 {len(events)} хадмал олдлоо, бичгийг уншиж байна (OCR)...")
+    ocr = _ocr_engine()
+    out = []
+    for i, e in enumerate(events):
+        b = np.where(e["best"] > 205, 0, 255).astype(np.uint8)       # хар үсэг цагаан дэвсгэр — зай зөв гарна
+        tb = " ".join(x.strip() for x in ocr(np.stack([b] * 3, -1)) if x.strip())
+        tr = " ".join(x.strip() for x in ocr(np.stack([e["best"]] * 3, -1)) if x.strip())
+        txt = _merge_ocr(tb, tr)
+        if txt and len(txt) > 1:
+            out.append({"start": e["start"], "end": e["end"], "text": txt})
+        if (i + 1) % 25 == 0:
+            log(f"      {i + 1}/{len(events)}")
+    log("• 3/3 Давхардлыг цэгцэлж, SRT бичиж байна...")
+    from difflib import SequenceMatcher
+    merged = []
+    for e in out:
+        if merged and e["start"] - merged[-1]["end"] < 0.6 and \
+                SequenceMatcher(None, e["text"], merged[-1]["text"]).ratio() > 0.8:
+            merged[-1]["end"] = e["end"]
+            if len(e["text"]) > len(merged[-1]["text"]):
+                merged[-1]["text"] = e["text"]
+        else:
+            merged.append(dict(e))
+
+    def ts(x):
+        h, m_ = int(x // 3600), int(x // 60 % 60)
+        return f"{h:02d}:{m_:02d}:{int(x % 60):02d},{int(round((x % 1) * 1000)) % 1000:03d}"
+    v = Path(a.video)
+    srt = Path(a.out) if a.out else v.with_suffix(".srt")
+    if srt.exists() and not a.out:
+        srt = v.with_name(v.stem + ".ocr.srt")
+    srt.write_text("\n".join(f"{n}\n{ts(e['start'])} --> {ts(e['end'])}\n{e['text']}\n"
+                             for n, e in enumerate(merged, 1)), encoding="utf-8")
+    log(f"      {len(merged)} мөр хадмал.")
+    log(f"\n✔ Бэлэн: {srt}")
+
+
 # ---------------------------------------------------------------- огтлох
 def cmd_cut(a):
     d, W, H, has_a = probe(a.video)
@@ -681,6 +816,10 @@ def cmd_cut(a):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    po = sub.add_parser("ocr")
+    po.add_argument("--video", required=True)
+    po.add_argument("--out")
+    po.add_argument("--band", type=float, default=0.28, help="Доод хэсгийн хувь (0.15–0.5)")
     pd = sub.add_parser("download")
     pd.add_argument("--url", required=True)
     pd.add_argument("--out-dir")
@@ -719,7 +858,7 @@ def main():
             p.add_argument("--prompt", default="", help="Нэмэлт хүсэлт (хэв маяг)")
             p.add_argument("--text-mode", default="overlay", choices=["overlay", "ai"])
     a = ap.parse_args()
-    {"trailer": cmd_trailer, "poster": cmd_poster, "logo": cmd_logo, "cut": cmd_cut, "aiposter": cmd_aiposter, "download": cmd_download}[a.cmd](a)
+    {"trailer": cmd_trailer, "poster": cmd_poster, "logo": cmd_logo, "cut": cmd_cut, "aiposter": cmd_aiposter, "download": cmd_download, "ocr": cmd_ocr}[a.cmd](a)
 
 
 def cli():
