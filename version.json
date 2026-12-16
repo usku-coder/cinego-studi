@@ -1,6 +1,6 @@
 {
- "version": "2.7",
- "notes": "• Постер: ✨ Gemini Nano Banana-ээр AI постер (~$0.04/постер)\n  — монгол бичвэрийг программ алдаагүй бичнэ",
+ "version": "2.8",
+ "notes": "• 📥 Татах: YouTube-ийн холбоосоор видеог хадмалтай нь татна\n  (анх удаа yt-dlp-ийг өөрөө суулгана)",
  "files": [
   "CineGo Studi.bat",
   "aldaa_harah.bat",

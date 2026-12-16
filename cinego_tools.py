@@ -512,6 +512,104 @@ def cmd_logo(a):
     log(f"\n✔ Бэлэн: {out}")
 
 
+# ---------------------------------------------------------------- YouTube-ээс татах
+def _ensure_ytdlp(upgrade=False):
+    try:
+        if upgrade:
+            raise ImportError
+        import yt_dlp  # noqa
+        return True
+    except ImportError:
+        if getattr(sys, "frozen", False):
+            return not upgrade
+        log("      yt-dlp " + ("шинэчилж" if upgrade else "суулгаж") + " байна...")
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "-U", "--quiet", "yt-dlp"],
+                           capture_output=True, **NOWIN)
+        if r.returncode != 0:
+            return False
+        import importlib
+        for m in [k for k in sys.modules if k.startswith("yt_dlp")]:
+            del sys.modules[m]
+        importlib.invalidate_caches()
+        return True
+
+
+def cmd_download(a):
+    if not _ensure_ytdlp():
+        raise RuntimeError("yt-dlp суулгаж чадсангүй (интернэт?)")
+    out_dir = Path(a.out_dir or (Path.home() / "Downloads" / "CineGo"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    h = int(a.quality)
+    last = [-1]
+
+    def hook(d):
+        if d.get("status") == "downloading":
+            tot = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            if tot:
+                pct = int(d.get("downloaded_bytes", 0) * 100 / tot)
+                if pct != last[0]:
+                    last[0] = pct
+                    log(f"      {min(pct, 99)}/100")
+        elif d.get("status") == "finished":
+            log("      Татаж дууслаа, нэгтгэж байна...")
+
+    opts = {
+        "format": f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/bv*[height<={h}]+ba/b[height<={h}]/b",
+        "merge_output_format": "mp4",
+        "outtmpl": str(out_dir / "%(title).90s [%(id)s].%(ext)s"),
+        "windowsfilenames": True,
+        "noplaylist": True,
+        "progress_hooks": [hook],
+        "quiet": True, "no_warnings": True, "noprogress": True,
+    }
+    if a.subs:
+        opts.update({"writesubtitles": True, "writeautomaticsub": a.auto_subs,
+                     "subtitleslangs": ["en", "en-US", "en-GB", "zh-Hans", "zh-Hant", "zh", "zh-CN", "zh-TW"],
+                     "postprocessors": [{"key": "FFmpegSubtitlesConvertor", "format": "srt"}]})
+
+    def run_once():
+        import yt_dlp
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(a.url, download=True)
+            return info, Path(ydl.prepare_filename(info)).with_suffix(".mp4")
+
+    log("• 1/2 Видеоны мэдээлэл авч, татаж байна...")
+    try:
+        info, path = run_once()
+    except Exception as e:
+        msg = str(e)
+        if not getattr(sys, "frozen", False) and _ensure_ytdlp(upgrade=True):
+            log("      Алдаа гарсан тул yt-dlp-ийг шинэчлээд дахин оролдож байна...")
+            try:
+                info, path = run_once()
+            except Exception as e2:
+                raise RuntimeError(f"Татаж чадсангүй: {str(e2)[:300]}")
+        else:
+            raise RuntimeError(f"Татаж чадсангүй: {msg[:300]}")
+    if not path.exists():
+        cand = sorted(out_dir.glob(f"*[{info.get('id')}]*.mp4"), key=lambda p_: p_.stat().st_mtime)
+        if cand:
+            path = cand[-1]
+    log("• 2/2 Хадмал шалгаж байна...")
+    subs = sorted(path.parent.glob(glob_escape(path.stem) + ".*.srt"))
+    if subs:
+        pref = ["zh-Hans", "zh", "zh-CN", "zh-Hant", "zh-TW", "en", "en-US", "en-GB"] if a.prefer_zh else \
+               ["en", "en-US", "en-GB", "zh-Hans", "zh", "zh-CN", "zh-Hant", "zh-TW"]
+        subs.sort(key=lambda p_: next((i for i, l in enumerate(pref) if p_.name.endswith(f".{l}.srt")), 99))
+        main_srt = path.with_suffix(".srt")
+        main_srt.write_bytes(subs[0].read_bytes())
+        log(f"      Хадмал олдлоо: {subs[0].name.split('.')[-2]} — дубляжид автоматаар ашиглагдана.")
+    else:
+        log("      Хадмал олдсонгүй — дубляжийн үед ярианаас нь сонсож бичнэ.")
+    d = info.get("duration") or 0
+    log(f"      {info.get('title', '')}  ·  {int(d // 60)}:{int(d % 60):02d}")
+    log(f"\n✔ Бэлэн: {path}")
+
+
+def glob_escape(s):
+    return "".join("[" + c + "]" if c in "[]*?" else c for c in s)
+
+
 # ---------------------------------------------------------------- огтлох
 def cmd_cut(a):
     d, W, H, has_a = probe(a.video)
@@ -583,6 +681,13 @@ def cmd_cut(a):
 def main():
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
+    pd = sub.add_parser("download")
+    pd.add_argument("--url", required=True)
+    pd.add_argument("--out-dir")
+    pd.add_argument("--quality", default="1080")
+    pd.add_argument("--subs", action="store_true")
+    pd.add_argument("--auto-subs", action="store_true")
+    pd.add_argument("--prefer-zh", action="store_true")
     pc = sub.add_parser("cut")
     pc.add_argument("--video", required=True)
     pc.add_argument("--out")
@@ -614,7 +719,7 @@ def main():
             p.add_argument("--prompt", default="", help="Нэмэлт хүсэлт (хэв маяг)")
             p.add_argument("--text-mode", default="overlay", choices=["overlay", "ai"])
     a = ap.parse_args()
-    {"trailer": cmd_trailer, "poster": cmd_poster, "logo": cmd_logo, "cut": cmd_cut, "aiposter": cmd_aiposter}[a.cmd](a)
+    {"trailer": cmd_trailer, "poster": cmd_poster, "logo": cmd_logo, "cut": cmd_cut, "aiposter": cmd_aiposter, "download": cmd_download}[a.cmd](a)
 
 
 def cli():

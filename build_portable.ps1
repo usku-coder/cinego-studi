@@ -17,11 +17,12 @@ $pyiArgs = @("--noconfirm", "--onedir", "--noconsole", "--name", $name,
   "--add-data", "$(Join-Path $dir 'cinego.ico');.",
   "--hidden-import", "kino_dub", "--hidden-import", "cinego_tools", "--hidden-import", "kino_dub_gui",
   "--hidden-import", "player", "--hidden-import", "editor", "--hidden-import", "mnkeys", "--hidden-import", "logo_placer",
-  "--hidden-import", "vlc", 
+  "--hidden-import", "vlc", "--collect-submodules", "yt_dlp", 
   "--collect-all", "customtkinter", "--collect-all", "edge_tts", "--collect-data", "certifi",
   "--collect-submodules", "anthropic",
   "--exclude-module", "torch", "--exclude-module", "torchaudio", "--exclude-module", "demucs",
   "--paths", $dir)
+py -3.11 -m pip install --quiet -U yt-dlp
 foreach ($m in @("faster_whisper", "ctranslate2", "onnxruntime", "tokenizers")) {
   py -3.11 -c "import $m" 2>$null
   if ($LASTEXITCODE -eq 0) { $pyiArgs += @("--collect-all", $m) }

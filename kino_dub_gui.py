@@ -79,7 +79,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "2.7"
+VERSION = "2.8"
 SIDE = "#101217"
 
 
@@ -180,6 +180,7 @@ class Card(ctk.CTkFrame):
 
 class App(ctk.CTk):
     PAGES = [
+        ("Татах", "📥", "YouTube-ээс татах", "Холбоосоор нь видеог хадмалтай нь хамт татаж, дубляжид бэлдэнэ"),
         ("Дубляж", "🎙", "Монгол дуу оруулах", "Орчуулж, дүр бүрт хоолой оноогоод монгол дуутай видео гаргана"),
         ("Хоолой", "🗣", "Хоолойнууд", "Хоолой сонсох, шинэ хоолой үүсгэх, ElevenLabs хоолой татах"),
         ("Трейлер", "🎬", "Трейлер", "Киноны хамгийн хүчтэй мөчүүдээр сурталчилгааны трейлер хийнэ"),
@@ -316,6 +317,7 @@ class App(ctk.CTk):
 
         self.tabs = Pages(main, [p[0] for p in self.PAGES], self.on_tab)
         self.tabs.pack(fill="both", expand=True, pady=(0, 10))
+        self._build_download(self.tabs.tab("Татах"))
         self._build_dub(self.tabs.tab("Дубляж"))
         self._build_voices(self.tabs.tab("Хоолой"))
         self._build_trailer(self.tabs.tab("Трейлер"))
@@ -593,6 +595,47 @@ class App(ctk.CTk):
         return l, r
 
     # ---------- цэс бүрийн агуулга
+    def _build_download(self, tab):
+        row = ctk.CTkFrame(tab, fg_color="transparent"); row.pack(fill="x", padx=18, pady=(8, 10))
+        self.dl_url = ctk.StringVar()
+        ctk.CTkEntry(row, textvariable=self.dl_url, height=42, font=font(13), fg_color=CARD2, border_width=0,
+                     placeholder_text="https://www.youtube.com/watch?v=...").pack(side="left", fill="x", expand=True)
+
+        def paste():
+            try:
+                self.dl_url.set(self.clipboard_get().strip())
+            except Exception:
+                pass
+        ctk.CTkButton(row, text="📋 Буулгах", width=110, height=42, fg_color=CARD2, hover_color="#323745",
+                      font=font(12), command=paste).pack(side="left", padx=(8, 0))
+        l, r = self._cols(tab)
+        self.dl_q = self._seg(l, "Чанар", ["1080p", "720p", "480p"], self.cfg.get("dl_q", "1080p"))
+        self.dl_q.configure(command=lambda v: self._remember("dl_q", v))
+        self.dl_pref = self._seg(l, "Хадмал хоёулаа байвал аль хэлийг авах", ["Англи", "Хятад"],
+                                 self.cfg.get("dl_pref", "Англи"))
+        self.dl_pref.configure(command=lambda v: self._remember("dl_pref", v))
+        self.dl_subs = ctk.BooleanVar(value=True)
+        ctk.CTkSwitch(r, text="Хадмалыг хамт татах (Whisper-ийн цаг хэмнэнэ)", variable=self.dl_subs,
+                      font=font(12), progress_color=ACCENT).pack(anchor="w", padx=18, pady=(18, 6))
+        self.dl_auto = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(r, text="Хадмал байхгүй бол YouTube-ийн автомат хадмал", variable=self.dl_auto,
+                      font=font(12), progress_color=ACCENT).pack(anchor="w", padx=18, pady=(0, 10))
+        fr = ctk.CTkFrame(r, fg_color="transparent"); fr.pack(fill="x", padx=18)
+        self.dl_dir = ctk.StringVar(value=self.cfg.get("dl_dir", str(Path.home() / "Downloads" / "CineGo")))
+        ctk.CTkEntry(fr, textvariable=self.dl_dir, height=30, font=font(11), fg_color=CARD2,
+                     border_width=0).pack(side="left", fill="x", expand=True)
+
+        def pick_dir():
+            d = filedialog.askdirectory(title="Хаана хадгалах вэ")
+            if d:
+                self.dl_dir.set(d); self._remember("dl_dir", d)
+        ctk.CTkButton(fr, text="Хавтас", width=70, height=30, fg_color=CARD2, hover_color="#323745",
+                      font=font(11), command=pick_dir).pack(side="left", padx=(6, 0))
+        ctk.CTkLabel(tab, text="⚠ Зөвхөн эрх бүхий видео татна уу (өөрийн, Creative Commons эсвэл эзэмшигчээс "
+                               "зөвшөөрөл авсан). Бусдын киног зөвшөөрөлгүй татаж зарах нь зохиогчийн эрх зөрчинө.",
+                     font=font(11), text_color="#E8B04A", anchor="w", justify="left", wraplength=780).pack(
+            fill="x", padx=18, pady=(10, 4))
+
     def _build_dub(self, tab):
         self._file_row(tab, "Хадмал", self.srt_var, self.pick_srt,
                        "Заавал биш — байхгүй бол ярианаас нь сонсож бичнэ", pady=(4, 10))
@@ -1170,7 +1213,7 @@ class App(ctk.CTk):
         self.page_title.configure(text=meta[2])
         self.page_sub.configure(text=meta[3])
         self._remember("page", t)
-        self.start_btn.configure(text={"Дубляж": "▶   Дубляж хийх", "Хоолой": "🔈   Сонсох",
+        self.start_btn.configure(text={"Татах": "📥   Татах", "Дубляж": "▶   Дубляж хийх", "Хоолой": "🔈   Сонсох",
                                        "Трейлер": "▶   Трейлер хийх",
                                        "Постер": "▶   Постер хийх", "Лого": "▶   Кинонд лого нэмэх",
                                        "Огтлох": "✂   Огтлох цонх нээх"}[t])
@@ -1232,6 +1275,21 @@ class App(ctk.CTk):
             return
         if self.tabs.get() == "Огтлох":
             self.open_cutter()
+            return
+        if self.tabs.get() == "Татах":
+            url = self.dl_url.get().strip()
+            if not url.startswith(("http://", "https://")):
+                messagebox.showwarning("Татах", "YouTube-ийн холбоосыг (https://...) буулгана уу.")
+                return
+            cmd = engine_cmd("tools") + ["download", "--url", url, "--out-dir", self.dl_dir.get().strip(),
+                                         "--quality", self.dl_q.get().rstrip("p")]
+            if self.dl_subs.get():
+                cmd.append("--subs")
+            if self.dl_auto.get():
+                cmd.append("--auto-subs")
+            if self.dl_pref.get().startswith("Хятад"):
+                cmd.append("--prefer-zh")
+            self._launch(cmd)
             return
         video = self.video_var.get().strip()
         if not video or not Path(video).exists():
@@ -1389,6 +1447,12 @@ class App(ctk.CTk):
         self.tabs.configure(state="normal")
         self.on_tab()
         self.stop_btn.configure(state="disabled")
+        if code == 0 and self.output and self.tabs.get() == "Татах" and self.output.lower().endswith(".mp4"):
+            out = Path(self.output)
+            self.video_var.set(str(out))
+            if out.with_suffix(".srt").exists():
+                self.srt_var.set(str(out.with_suffix(".srt")))
+            self.write("\n→ Кино сонгогдлоо. «Дубляж» цэс рүү ороод «Дубляж хийх» дарна уу.\n")
         if code == 0 and self.output:
             self.bar.set(1)
             self.step_lbl.configure(text="✓ Дууслаа!", text_color=GOOD)
