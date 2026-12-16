@@ -79,7 +79,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "2.9"
+VERSION = "3.0"
 SIDE = "#101217"
 
 

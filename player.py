@@ -45,6 +45,33 @@ def frame_at(path, t, width=960):
     return Image.open(io.BytesIO(r.stdout)) if r.stdout else None
 
 
+def find_dub_data(video):
+    """Дубляж хийсэн видеоны ажлын хавтас, орчуулга, хадмалыг олно."""
+    import json
+    import re as _re
+    v = Path(video)
+    m = _re.match(r"^(.*)_MN(_gemini)?(_test)?$", v.stem)
+    if not m:
+        return None
+    base, eng, test = m.group(1), (m.group(2) or "")[1:], bool(m.group(3))
+    work = v.parent / (base + ("_dub_test" if test else "_dub"))
+    if not work.exists():
+        return None
+    tr_p = work / (f"translated_{eng}.json" if eng else "translated.json")
+    try:
+        segs = json.loads((work / "segments.json").read_text(encoding="utf-8"))
+        tr = json.loads(tr_p.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    mn_srt = work / (f"mongol_{eng}.srt" if eng else "mongol.srt")
+    orig = next((p_ for p_ in (work / "clip.srt", work / "original.srt", v.parent / (base + ".srt"))
+                 if p_.exists()), None) if test else \
+        next((p_ for p_ in (v.parent / (base + ".srt"), work / "original.srt") if p_.exists()), None)
+    rows = [(s_["start"], s_["end"], s_.get("text", ""), tr.get(str(s_["i"]), {}).get("mn", ""),
+             tr.get(str(s_["i"]), {}).get("speaker", "")) for s_ in segs]
+    return {"work": work, "rows": rows, "mn_srt": mn_srt if mn_srt.exists() else None, "orig_srt": orig}
+
+
 def font(size=13, weight="normal"):
     return ctk.CTkFont(family="Segoe UI", size=size, weight=weight)
 
@@ -75,6 +102,16 @@ class Player(ctk.CTkToplevel):
         self.mode_lbl.pack(side="left", padx=12)
         ctk.CTkButton(top, text="Гадна нээх", width=100, fg_color=CARD2, hover_color="#323745",
                       font=font(12), command=self.open_external).pack(side="right")
+        self.panel_btn = ctk.CTkButton(top, text="📝 Орчуулга", width=110, fg_color=CARD2,
+                                       hover_color="#323745", font=font(12), command=self.toggle_panel)
+        self.panel_btn.pack(side="right", padx=6)
+        self.sub_seg = ctk.CTkSegmentedButton(top, values=["Монгол хадмал", "Эх хадмал", "Хадмалгүй"],
+                                              font=font(12), selected_color=ACCENT,
+                                              selected_hover_color=ACCENT_HOVER, unselected_color=CARD2,
+                                              fg_color=CARD2, command=lambda v: self.apply_sub())
+        self.sub_seg.set("Монгол хадмал")
+        self.dub = None
+        self.sub_ids = {}
 
         # доод удирдлага (эхэлж байрлуулна — үргэлж харагдана)
         bar = ctk.CTkFrame(self, fg_color=CARD, corner_radius=12)
@@ -102,6 +139,7 @@ class Player(ctk.CTkToplevel):
 
         if cut_mode:
             self._build_cut_panel()
+        self._build_tr_panel()
         # дэлгэц
         self.screen = tk.Frame(self, bg="black", highlightthickness=0)
         self.screen.pack(fill="both", expand=True, padx=14)
@@ -115,6 +153,125 @@ class Player(ctk.CTkToplevel):
         self.after(150, lambda: self.load_by_name(select or names[0]))
         self.after(400, self.tick)
         self.lift(); self.focus_force()
+
+    # ---------- орчуулгын самбар
+    def _build_tr_panel(self):
+        from tkinter import ttk
+        self.tr_panel = ctk.CTkFrame(self, fg_color=CARD, corner_radius=12, width=420)
+        self.tr_panel.pack_propagate(False)
+        hdr = ctk.CTkFrame(self.tr_panel, fg_color="transparent"); hdr.pack(fill="x", padx=12, pady=(10, 4))
+        ctk.CTkLabel(hdr, text="📝 Орчуулга", font=font(15, "bold"), text_color=ACCENT).pack(side="left")
+        ctk.CTkButton(hdr, text="✎ Засах", width=80, height=28, fg_color="#3DBE7A", hover_color="#2E9A61",
+                      font=font(12, "bold"), command=self.open_editor).pack(side="right")
+        self.follow = tk.BooleanVar(value=True)
+        ctk.CTkSwitch(self.tr_panel, text="Видеог дагах", variable=self.follow, font=font(11),
+                      progress_color=ACCENT).pack(anchor="w", padx=12)
+        st = ttk.Style(self)
+        st.theme_use("clam")
+        st.configure("Pl.Treeview", background=CARD2, fieldbackground=CARD2, foreground="#DDE1EA",
+                     rowheight=44, borderwidth=0, font=("Segoe UI", 10))
+        st.configure("Pl.Treeview.Heading", background=CARD, foreground=DIM, borderwidth=0,
+                     font=("Segoe UI", 10, "bold"))
+        st.map("Pl.Treeview", background=[("selected", "#3A2A24")])
+        wrap = tk.Frame(self.tr_panel, bg=CARD); wrap.pack(fill="both", expand=True, padx=10, pady=(6, 10))
+        self.tv = ttk.Treeview(wrap, columns=("t", "txt"), show="headings", style="Pl.Treeview",
+                               selectmode="browse")
+        self.tv.heading("t", text="Цаг", anchor="w"); self.tv.column("t", width=54, stretch=False)
+        self.tv.heading("txt", text="Эх  /  Монгол", anchor="w"); self.tv.column("txt", width=320, stretch=True)
+        self.tv.tag_configure("now", background=ACCENT, foreground="white")
+        sb = ctk.CTkScrollbar(wrap, command=self.tv.yview)
+        self.tv.configure(yscrollcommand=sb.set)
+        self.tv.pack(side="left", fill="both", expand=True); sb.pack(side="right", fill="y")
+        self.tv.bind("<ButtonRelease-1>", self._row_click)
+        self._now_row = None
+        self.panel_on = False
+
+    def toggle_panel(self, show=None):
+        show = (not self.panel_on) if show is None else show
+        if show and self.dub:
+            self.tr_panel.pack(side="right", fill="y", padx=(0, 14), pady=(0, 0), before=self.screen)
+            self.panel_btn.configure(fg_color=ACCENT)
+        else:
+            self.tr_panel.pack_forget()
+            self.panel_btn.configure(fg_color=CARD2)
+            show = False
+        self.panel_on = show
+
+    def _fill_rows(self):
+        self.tv.delete(*self.tv.get_children())
+        if not self.dub:
+            return
+        for k, (a, b, orig, mn, who) in enumerate(self.dub["rows"]):
+            o = (orig[:60] + "…") if len(orig) > 60 else orig
+            m = (mn[:60] + "…") if len(mn) > 60 else mn
+            self.tv.insert("", "end", iid=str(k), values=(fmt(a), f"{o}\n→ {m}" if o else f"→ {m}"))
+
+    def _row_click(self, _e=None):
+        sel = self.tv.selection()
+        if sel and self.dub:
+            t = self.dub["rows"][int(sel[0])][0]
+            if self.mp:
+                self.mp.set_time(int(max(0, t - 0.3) * 1000))
+                if not self.mp.is_playing():
+                    self.mp.play()
+            else:
+                self.seek_still(t)
+
+    def _highlight(self, t):
+        if not self.dub or not self.panel_on:
+            return
+        k = next((i for i, r in enumerate(self.dub["rows"]) if r[0] <= t < r[1] + 0.2), None)
+        if k == self._now_row:
+            return
+        if self._now_row is not None and self.tv.exists(str(self._now_row)):
+            self.tv.item(str(self._now_row), tags=())
+        self._now_row = k
+        if k is not None:
+            self.tv.item(str(k), tags=("now",))
+            if self.follow.get():
+                self.tv.see(str(k))
+
+    def apply_sub(self):
+        if not self.mp:
+            return
+        want = {"Монгол хадмал": "mn", "Эх хадмал": "orig"}.get(self.sub_seg.get())
+        try:
+            if not want or want not in self.sub_ids:
+                self.mp.video_set_spu(-1)
+            else:
+                self.mp.video_set_spu(self.sub_ids[want])
+        except Exception:
+            pass
+
+    def _load_subs(self):
+        """VLC-д хадмалыг нэмээд, track-уудыг тогтооно."""
+        if not (self.mp and self.dub):
+            return
+        try:
+            before = {d[0] for d in (self.mp.video_get_spu_description() or [])}
+            added = []
+            for key in ("mn", "orig"):
+                f = self.dub.get("mn_srt" if key == "mn" else "orig_srt")
+                if f:
+                    self.mp.add_slave(vlc.MediaSlaveType.subtitle, Path(f).as_uri(), False)
+                    added.append(key)
+            self.after(900, lambda: self._map_subs(before, added))
+        except Exception:
+            pass
+
+    def _map_subs(self, before, added):
+        try:
+            new = [d[0] for d in (self.mp.video_get_spu_description() or []) if d[0] not in before and d[0] != -1]
+            self.sub_ids = dict(zip(added, new))
+            self.apply_sub()
+        except Exception:
+            pass
+
+    def open_editor(self):
+        m = self.master
+        self.close()
+        if hasattr(m, "open_editor"):
+            m.after(200, m.open_editor)
 
     # ---------- огтлох самбар
     def _build_cut_panel(self):
@@ -223,6 +380,18 @@ class Player(ctk.CTkToplevel):
             return
         self.dur = duration(self.cur)
         self.time_lbl.configure(text=f"0:00 / {fmt(self.dur)}")
+        self.dub = None if self.cut_mode else find_dub_data(self.cur)
+        self.sub_ids = {}
+        self._now_row = None
+        self._fill_rows()
+        if self.dub:
+            self.sub_seg.pack(side="right", padx=6)
+            self.panel_btn.pack(side="right", padx=6)
+            self.toggle_panel(True)
+        else:
+            self.sub_seg.pack_forget()
+            self.panel_btn.pack_forget()
+            self.toggle_panel(False)
         if HAS_VLC:
             self.mode_lbl.configure(text="")
             self.still.place_forget()
@@ -239,6 +408,7 @@ class Player(ctk.CTkToplevel):
             self.mp.audio_set_volume(int(self.vol.get()))
             self.mp.play()
             self.play_btn.configure(text="❚❚")
+            self.after(700, self._load_subs)
         else:
             self.mode_lbl.configure(text="Дуугүй урьдчилсан харагдац (дуутай үзэхийн тулд VLC суулгана)")
             self.seek_still(min(5.0, self.dur * 0.1))
@@ -312,6 +482,9 @@ class Player(ctk.CTkToplevel):
                 self.slider.set(max(0, ms) / ln * 1000)
                 self.time_lbl.configure(text=f"{fmt(ms / 1000)} / {fmt(self.dur)}")
             self.play_btn.configure(text="❚❚" if self.mp.is_playing() else "▶")
+            self._highlight(max(0, ms) / 1000)
+        elif self.dub:
+            self._highlight(getattr(self, "_still_t", 0))
         try:
             self.after(250, self.tick)
         except tk.TclError:
