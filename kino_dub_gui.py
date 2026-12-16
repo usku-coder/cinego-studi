@@ -366,14 +366,26 @@ class App(ctk.CTk):
             self.upd_btn.configure(text="⟳  Шалгаж байна...")
 
         def work():
-            import json, urllib.request, time
-            url = f"https://raw.githubusercontent.com/{repo}/main/version.json?t={int(time.time())}"
+            import json, urllib.request
+            info, err = None, None
             try:
-                with urllib.request.urlopen(url, timeout=15) as r:
+                ref = "main"
+                try:   # хамгийн сүүлийн commit (CDN-ий 5 минутын кэшийг тойрох)
+                    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits/main",
+                                                 headers={"Accept": "application/vnd.github.sha",
+                                                          "User-Agent": "CineGo-Studi"})
+                    with urllib.request.urlopen(req, timeout=15) as r:
+                        sha = r.read().decode().strip()
+                    if len(sha) == 40:
+                        ref = sha
+                except Exception:
+                    pass
+                with urllib.request.urlopen(f"https://raw.githubusercontent.com/{repo}/{ref}/version.json",
+                                            timeout=15) as r:
                     info = json.loads(r.read().decode("utf-8"))
-                err = None
+                info["_ref"] = ref
             except Exception as e:
-                info, err = None, str(e)
+                err = str(e)
             self.after(0, lambda: self._update_checked(repo, info, err, silent))
         threading.Thread(target=work, daemon=True).start()
 
@@ -419,7 +431,7 @@ class App(ctk.CTk):
             tmp = Path(tempfile.mkdtemp(prefix="cinego_upd_"))
             try:
                 for f in files:
-                    url = f"https://raw.githubusercontent.com/{repo}/main/{urllib.request.quote(f)}?t={int(time.time())}"
+                    url = f"https://raw.githubusercontent.com/{repo}/{info.get('_ref', 'main')}/{urllib.request.quote(f)}"
                     with urllib.request.urlopen(url, timeout=60) as r:
                         data = r.read()
                     if f.endswith(".py"):
