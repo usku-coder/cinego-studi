@@ -1,0 +1,29 @@
+{
+ "version": "2.5",
+ "notes": "• Программ дотроос шинэчлэгддэг боллоо\n• Лого видео дээр харж байрлуулах\n• Орчуулгад үг гээхгүй, дуу тасрахгүй",
+ "files": [
+  "CineGo Studi.bat",
+  "aldaa_harah.bat",
+  "build_portable.ps1",
+  "cinego.ico",
+  "cinego_tools.py",
+  "dub.bat",
+  "dub_hurdan.bat",
+  "dub_test.bat",
+  "dub_test_hurdan.bat",
+  "editor.py",
+  "exe_uusgeh.bat",
+  "install.bat",
+  "kino_dub.py",
+  "kino_dub_gui.py",
+  "launcher.py",
+  "logo_placer.py",
+  "main.py",
+  "mnkeys.py",
+  "player.py",
+  "portable_uusgeh.bat",
+  "shirend_tavih.bat",
+  "shortcut.ps1",
+  "ЗААВАР.txt"
+ ]
+}

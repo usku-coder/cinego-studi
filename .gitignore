@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+api_key.txt
+gemini_key.txt
+elevenlabs_key.txt
+voices.json
+settings.json
+update_source.txt
+_huuchin/
+dist/
+*_dub/
+*_dub_test/

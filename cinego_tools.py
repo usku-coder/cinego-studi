@@ -1,0 +1,518 @@
+# -*- coding: utf-8 -*-
+"""
+CineGo хэрэгслүүд: трейлер огтлох, постер/брошур гаргах, кинонд лого нэмэх.
+
+  python cinego_tools.py trailer --video V --length 60 --aspect 9:16 [--logo L] [--endcard ...]
+  python cinego_tools.py poster  --video V --size 4:5 --title "..." [--logo L]
+  python cinego_tools.py logo    --video V --logo L
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageStat
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+ACCENT = (228, 87, 46)
+
+# Windows: ffmpeg зэрэг дэд программууд хар цонх нээхгүй байх
+if sys.platform == "win32":
+    _popen_init = subprocess.Popen.__init__
+
+    def _quiet_init(self, *a, **k):
+        k.setdefault("creationflags", 0x08000000)  # CREATE_NO_WINDOW
+        _popen_init(self, *a, **k)
+
+    subprocess.Popen.__init__ = _quiet_init
+WIN = sys.platform == "win32"
+NOWIN = {"creationflags": 0x08000000} if WIN else {}
+
+
+def log(m):
+    print(m, flush=True)
+
+
+def run(cmd):
+    r = subprocess.run(cmd, capture_output=True, **NOWIN)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg алдаа:\n" + r.stderr.decode("utf-8", "ignore")[-1500:])
+    return r
+
+
+def run_progress(cmd, total):
+    """ffmpeg-ийг явцтай нь ажиллуулна (0–100)."""
+    p = subprocess.Popen(cmd[:1] + ["-progress", "pipe:1", "-nostats"] + cmd[1:],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, **NOWIN)
+    last = -1
+    err = []
+    import threading
+    threading.Thread(target=lambda: err.extend(p.stderr.readlines()), daemon=True).start()
+    for line in p.stdout:
+        line = line.decode("utf-8", "ignore").strip()
+        if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+            try:
+                t = int(line.split("=")[1]) / 1e6
+            except ValueError:
+                continue
+            pct = min(99, int(t / max(total, 1) * 100))
+            if pct != last:
+                last = pct
+                log(f"      {pct}/100")
+    if p.wait() != 0:
+        raise RuntimeError("ffmpeg алдаа:\n" + b"".join(err).decode("utf-8", "ignore")[-1500:])
+
+
+def probe(video):
+    r = run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height",
+             "-of", "default=nw=1", str(video)]).stdout.decode()
+    d, w, h, audio = 0.0, 1920, 1080, False
+    for line in r.splitlines():
+        k, _, v = line.partition("=")
+        if k == "duration":
+            try: d = float(v)
+            except ValueError: pass
+        elif k == "width" and v.isdigit():
+            w = int(v)
+        elif k == "height" and v.isdigit():
+            h = int(v)
+        elif k == "codec_type" and v == "audio":
+            audio = True
+    return d, w, h, audio
+
+
+# ---------------------------------------------------------------- фонт
+def find_font(bold=False):
+    cands = (["C:/Windows/Fonts/segoeuib.ttf", "C:/Windows/Fonts/arialbd.ttf",
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"] if bold else
+             ["C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"])
+    for c in cands:
+        if os.path.exists(c):
+            return c
+    return None
+
+
+def F(size, bold=False):
+    p = find_font(bold)
+    return ImageFont.truetype(p, size) if p else ImageFont.load_default()
+
+
+def fit_lines(draw, text, max_w, start, bold=True, max_lines=2, min_size=24):
+    """Текстийг max_w өргөнд max_lines мөрөнд багтаах хамгийн том фонт."""
+    size = start
+    while size >= min_size:
+        f = F(size, bold)
+        words, lines, cur = text.split(), [], ""
+        for w in words:
+            t = (cur + " " + w).strip()
+            if draw.textlength(t, font=f) <= max_w or not cur:
+                cur = t
+            else:
+                lines.append(cur); cur = w
+        if cur:
+            lines.append(cur)
+        if len(lines) <= max_lines and all(draw.textlength(l, font=f) <= max_w for l in lines):
+            return f, lines
+        size -= 4
+    return F(min_size, bold), [text]
+
+
+# ---------------------------------------------------------------- кадрууд
+def grab_frames(video, n=16, lo=0.10, hi=0.85):
+    d, *_ = probe(video)
+    tmp = Path(tempfile.mkdtemp(prefix="cinego_"))
+    frames = []
+    for k in range(n):
+        t = d * (lo + (hi - lo) * (k + 0.5) / n)
+        f = tmp / f"f{k:02d}.jpg"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(video),
+                        "-frames:v", "1", "-q:v", "2", str(f)], **NOWIN)
+        if f.exists() and f.stat().st_size > 2000:
+            frames.append(Image.open(f).convert("RGB"))
+    if not frames:
+        raise RuntimeError("Видеоноос кадр авч чадсангүй.")
+    return frames
+
+
+def score(img):
+    small = img.resize((160, 90))
+    st = ImageStat.Stat(small.convert("L"))
+    mean, std = st.mean[0], st.stddev[0]
+    edges = ImageStat.Stat(small.convert("L").filter(ImageFilter.FIND_EDGES)).mean[0]
+    sat = ImageStat.Stat(small.convert("HSV")).mean[1]
+    bright_ok = 1.0 - min(1.0, abs(mean - 115) / 115)
+    return std * 1.0 + edges * 2.0 + sat * 0.3 + bright_ok * 40
+
+
+def cover(img, w, h):
+    s = max(w / img.width, h / img.height)
+    im = img.resize((int(img.width * s + 1), int(img.height * s + 1)), Image.LANCZOS)
+    x, y = (im.width - w) // 2, (im.height - h) // 2
+    return im.crop((x, y, x + w, y + h))
+
+
+def rounded(img, r):
+    m = Image.new("L", img.size, 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, *img.size), r, fill=255)
+    out = img.convert("RGBA"); out.putalpha(m)
+    return out
+
+
+def gradient(w, h, top_alpha, bot_alpha, start=0.0):
+    a = np.zeros((h, 1), np.float32)
+    y = np.linspace(0, 1, h)[:, None]
+    t = np.clip((y - start) / max(1e-6, 1 - start), 0, 1)
+    a = top_alpha + (bot_alpha - top_alpha) * (t ** 0.8)
+    a = np.repeat((a * 255).astype(np.uint8), w, axis=1)
+    g = Image.new("RGBA", (w, h), (10, 10, 14, 0))
+    g.putalpha(Image.fromarray(a, "L"))
+    return g
+
+
+def paste_logo(canvas, logo_path, x, y, width, anchor="lt"):
+    if not logo_path or not os.path.exists(logo_path):
+        return 0
+    lg = Image.open(logo_path).convert("RGBA")
+    s = width / lg.width
+    lg = lg.resize((int(lg.width * s), int(lg.height * s)), Image.LANCZOS)
+    if anchor[0] == "r":
+        x -= lg.width
+    if anchor[1] == "b":
+        y -= lg.height
+    canvas.alpha_composite(lg, (int(x), int(y)))
+    return lg.height
+
+
+# ---------------------------------------------------------------- постер
+def render_poster(frames, W, H, title, subtitle="", price="", contact="", logo=None,
+                  brand="CineGo", badge="МОНГОЛ ХЭЛЭЭР"):
+    ranked = sorted(frames, key=score, reverse=True)
+    hero = ranked[0]
+    canvas = cover(hero, W, H).convert("RGBA")
+    d = ImageDraw.Draw(canvas)
+    u = min(W, H) / 1080  # нэгж
+
+    if W > H * 1.2:                               # ---- хэвтээ (трейлерийн төгсгөл)
+        g = np.linspace(0.92, 0.15, W)[None, :].repeat(H, 0)
+        ov = Image.new("RGBA", (W, H), (8, 8, 12, 0)); ov.putalpha(Image.fromarray((g * 255).astype(np.uint8)))
+        canvas.alpha_composite(ov)
+        d = ImageDraw.Draw(canvas)
+        x, y = int(90 * u), int(80 * u)
+        h = paste_logo(canvas, logo, x, y, 220 * u)
+        if not h:
+            d.text((x, y), brand, font=F(int(46 * u), True), fill=ACCENT)
+        maxw = W * 0.55
+        y = int(H * 0.36)
+        bf = F(int(30 * u), True)
+        bw = d.textlength(badge, font=bf)
+        d.rounded_rectangle((x, y, x + bw + 40 * u, y + 56 * u), 10 * u, fill=ACCENT)
+        d.text((x + 20 * u, y + 28 * u), badge, font=bf, fill="white", anchor="lm")
+        y += 80 * u
+        tf, lines = fit_lines(d, title, maxw, int(110 * u))
+        for l in lines:
+            d.text((x, y), l, font=tf, fill="white"); y += tf.size * 1.12
+        if subtitle:
+            d.text((x, y + 6 * u), subtitle, font=F(int(34 * u)), fill=(200, 204, 214)); y += 60 * u
+        if price:
+            d.text((x, y + 30 * u), price, font=F(int(64 * u), True), fill=ACCENT); y += 100 * u
+        if contact:
+            d.text((x, y + 20 * u), contact, font=F(int(32 * u)), fill="white")
+        return canvas.convert("RGB")
+
+    # ---- босоо / дөрвөлжин
+    canvas.alpha_composite(gradient(W, H, 0.0, 0.97, start=0.22))
+    canvas.alpha_composite(gradient(W, int(H * 0.18), 0.55, 0.0))
+    d = ImageDraw.Draw(canvas)
+    pad = int(64 * u)
+    h = paste_logo(canvas, logo, pad, pad, 200 * u)
+    if not h:
+        d.text((pad, pad), brand, font=F(int(48 * u), True), fill=ACCENT)
+
+    tall = H / W >= 1.2
+    strip_h = int(W * 0.19) if tall else 0
+    y_bottom = H - pad
+    # доод мөр: үнэ + холбоо
+    if contact:
+        cf = F(int(34 * u))
+        d.text((pad, y_bottom), contact, font=cf, fill=(215, 218, 226), anchor="ls")
+        y_bottom -= int(56 * u)
+    if price:
+        pf = F(int(72 * u), True)
+        d.text((pad, y_bottom), price, font=pf, fill=ACCENT, anchor="ls")
+        y_bottom -= int(100 * u)
+    # кадрын тууз
+    if tall and len(ranked) >= 4:
+        gap = int(16 * u)
+        tw = (W - 2 * pad - 2 * gap) // 3
+        ty = y_bottom - strip_h
+        for k, im in enumerate(ranked[1:4]):
+            th = rounded(cover(im, tw, strip_h), int(14 * u))
+            canvas.alpha_composite(th, (pad + k * (tw + gap), ty))
+        y_bottom = ty - int(36 * u)
+        d = ImageDraw.Draw(canvas)
+    # дэд гарчиг
+    if subtitle:
+        sf = F(int(36 * u))
+        d.text((pad, y_bottom), subtitle, font=sf, fill=(200, 204, 214), anchor="ls")
+        y_bottom -= int(58 * u)
+    # гарчиг
+    tf, lines = fit_lines(d, title, W - 2 * pad, int(120 * u), max_lines=3)
+    for l in reversed(lines):
+        d.text((pad, y_bottom), l, font=tf, fill="white", anchor="ls")
+        y_bottom -= int(tf.size * 1.08)
+    # тэмдэг
+    bf = F(int(30 * u), True)
+    bw = d.textlength(badge, font=bf)
+    by = y_bottom - int(70 * u)
+    d.rounded_rectangle((pad, by, pad + bw + 44 * u, by + 58 * u), 12 * u, fill=ACCENT)
+    d.text((pad + 22 * u, by + 29 * u), badge, font=bf, fill="white", anchor="lm")
+    return canvas.convert("RGB")
+
+
+SIZES = {"4:5": (1080, 1350), "9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
+
+
+def cmd_poster(a):
+    log("• 1/2 Киноноос шилдэг кадруудыг сонгож байна...")
+    frames = grab_frames(a.video)
+    log("• 2/2 Постер зурж байна...")
+    W, H = SIZES[a.size]
+    img = render_poster(frames, W, H, a.title or Path(a.video).stem, a.subtitle, a.price,
+                        a.contact, a.logo, a.brand)
+    out = Path(a.out or Path(a.video).with_name(Path(a.video).stem + f"_poster_{a.size.replace(':','x')}.png"))
+    img.save(out)
+    log(f"\n✔ Бэлэн: {out}")
+
+
+# ---------------------------------------------------------------- трейлер
+def loudness(video, d):
+    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-map", "0:a:0",
+                        "-ac", "1", "-ar", "8000", "-f", "s16le", "-"], capture_output=True, **NOWIN)
+    a = np.frombuffer(r.stdout, np.int16).astype(np.float32)
+    n = int(len(a) // 8000)
+    if n < 5:
+        return np.ones(max(1, int(d)))
+    rms = np.sqrt((a[:n * 8000].reshape(n, 8000) ** 2).mean(1) + 1)
+    return np.convolve(rms, np.ones(3) / 3, mode="same")
+
+
+def logo_filter(src, logo_idx, W, H, size, opacity, pos, out, until=None, lx=None, ly=None):
+    lw = int(W * size)
+    m = int(min(W, H) * 0.035)
+    if pos == "xy" and lx is not None and ly is not None:
+        x, y = f"{int(W * lx)}", f"{int(H * ly)}"
+    else:
+        x = {"tl": f"{m}", "bl": f"{m}", "tr": f"W-w-{m}", "br": f"W-w-{m}"}.get(pos, f"W-w-{m}")
+        y = {"tl": f"{m}", "tr": f"{m}", "bl": f"H-h-{m}", "br": f"H-h-{m}"}.get(pos, f"{m}")
+    return (f"[{logo_idx}:v]scale={lw}:-1,format=rgba,colorchannelmixer=aa={opacity:.2f}[lg];"
+            f"[{src}][lg]overlay={x}:{y}:format=auto" + (f":enable='lt(t,{until:.2f})'" if until else "") + f"[{out}]")
+
+
+def fit_filter(i, W, H):
+    return (f"[{i}:v]split=2[b{i}][f{i}];"
+            f"[b{i}]scale={W//4}:{H//4}:force_original_aspect_ratio=increase,crop={W//4}:{H//4},"
+            f"boxblur=8:2,scale={W}:{H}[bb{i}];"
+            f"[f{i}]scale={W}:{H}:force_original_aspect_ratio=decrease[ff{i}];"
+            f"[bb{i}][ff{i}]overlay=(W-w)/2:(H-h)/2,setsar=1,fps=30,format=yuv420p")
+
+
+def cmd_trailer(a):
+    d, vw, vh, has_a = probe(a.video)
+    if d < 20:
+        raise RuntimeError("Видео хэт богино байна.")
+    W, H = SIZES[a.aspect]
+    L = float(a.length)
+    end = 4.0 if a.endcard else 0.0
+    body = max(8.0, L - end)
+    c = 2.5 if L <= 30 else (3.0 if L <= 60 else 4.0)
+    n = max(3, int(round(body / c)))
+    c = body / n
+    log(f"• 1/3 Киноны хамгийн хүчтэй {n} мөчийг хайж байна...")
+    lo, hi = d * 0.05, d * 0.85      # төгсгөлийг нь (spoiler) оруулахгүй
+    lv = loudness(a.video, d) if has_a else np.ones(int(d))
+    starts = []
+    for k in range(n):
+        b0, b1 = lo + (hi - lo) * k / n, lo + (hi - lo) * (k + 1) / n - c
+        s0, s1 = int(b0), max(int(b0) + 1, int(b1))
+        seg = lv[s0:min(s1, len(lv))]
+        peak = s0 + int(np.argmax(seg)) if len(seg) else s0
+        starts.append(max(b0, min(b1, peak - c * 0.4)))
+
+    tmp = Path(tempfile.mkdtemp(prefix="cinego_"))
+    inputs, flt, cat = [], [], ""
+    fd = min(0.25, c / 4)
+    for i, s in enumerate(starts):
+        inputs += ["-ss", f"{s:.2f}", "-t", f"{c:.2f}", "-i", str(a.video)]
+        flt.append(fit_filter(i, W, H) +
+                   f",fade=in:st=0:d={fd},fade=out:st={c - fd:.2f}:d={fd}[v{i}]")
+        if has_a:
+            flt.append(f"[{i}:a:0]aformat=sample_rates=44100:channel_layouts=stereo,"
+                       f"afade=in:st=0:d={fd},afade=out:st={c - fd:.2f}:d={fd},"
+                       f"apad,atrim=0:{c:.2f}[a{i}]")
+        else:
+            flt.append(f"anullsrc=r=44100:cl=stereo,atrim=0:{c:.2f}[a{i}]")
+        cat += f"[v{i}][a{i}]"
+    k = len(starts)
+    if end:
+        log("• 2/3 Төгсгөлийн зургийг бэлдэж байна...")
+        frames = grab_frames(a.video, n=10)
+        card = render_poster(frames, W, H, a.title or Path(a.video).stem, a.subtitle,
+                             a.price, a.contact, a.logo, a.brand)
+        cp = tmp / "end.png"; card.save(cp)
+        inputs += ["-loop", "1", "-t", f"{end}", "-i", str(cp)]
+        flt.append(f"[{k}:v]scale={W}:{H},setsar=1,fps=30,format=yuv420p,fade=in:st=0:d=0.4[v{k}]")
+        flt.append(f"anullsrc=r=44100:cl=stereo,atrim=0:{end}[a{k}]")
+        cat += f"[v{k}][a{k}]"
+        k += 1
+    flt.append(f"{cat}concat=n={k}:v=1:a=1[cv][ca]")
+    vout = "cv"
+    if a.logo and os.path.exists(a.logo):
+        inputs += ["-i", a.logo]
+        flt.append(logo_filter("cv", k, W, H, a.logo_size, a.opacity, a.pos, "lv",
+                               until=body if end else None, lx=a.lx, ly=a.ly))
+        vout = "lv"
+    out = Path(a.out or Path(a.video).with_name(
+        Path(a.video).stem + f"_trailer_{int(L)}s_{a.aspect.replace(':','x')}.mp4"))
+    log("• 3/3 Трейлерийг бүтээж байна...")
+    run_progress(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(flt),
+                  "-map", f"[{vout}]", "-map", "[ca]", "-c:v", "libx264", "-preset", "veryfast",
+                  "-crf", "20", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)],
+                 body + end)
+    log(f"\n✔ Бэлэн: {out}")
+
+
+# ---------------------------------------------------------------- кинонд лого
+def cmd_logo(a):
+    if not a.logo or not os.path.exists(a.logo):
+        raise RuntimeError("Лого файл сонгоогүй байна.")
+    d, W, H, _ = probe(a.video)
+    out = Path(a.out or Path(a.video).with_name(Path(a.video).stem + "_logo.mp4"))
+    log(f"• 1/1 Бүх кинонд лого нэмж байна ({d/60:.0f} мин). Видео картгүй компьютерт удаан ажиллана...")
+    flt = logo_filter("0:v", 1, W, H, a.logo_size, a.opacity, a.pos, "v", lx=a.lx, ly=a.ly)
+    run_progress(["ffmpeg", "-y", "-i", str(a.video), "-i", a.logo, "-filter_complex", flt,
+                  "-map", "[v]", "-map", "0:a?", "-c:v", "libx264", "-preset", "veryfast",
+                  "-crf", "21", "-c:a", "copy", "-movflags", "+faststart", str(out)], d)
+    log(f"\n✔ Бэлэн: {out}")
+
+
+# ---------------------------------------------------------------- огтлох
+def cmd_cut(a):
+    d, W, H, has_a = probe(a.video)
+    segs = []
+    for part in a.segments.split(","):
+        x, _, y = part.partition("-")
+        try:
+            s0, s1 = max(0.0, float(x)), min(d, float(y))
+        except ValueError:
+            continue
+        if s1 - s0 > 0.2:
+            segs.append((s0, s1))
+    segs.sort()
+    merged = []
+    for s0, s1 in segs:
+        if merged and s0 <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], s1))
+        else:
+            merged.append((s0, s1))
+    if a.mode == "remove":
+        keep, t = [], 0.0
+        for s0, s1 in merged:
+            if s0 - t > 0.2:
+                keep.append((t, s0))
+            t = s1
+        if d - t > 0.2:
+            keep.append((t, d))
+    else:
+        keep = merged
+    if not keep:
+        raise RuntimeError("Үлдэх хэсэг алга.")
+    total = sum(e - b for b, e in keep)
+    v = Path(a.video)
+    out = Path(a.out) if a.out else v.with_name(v.stem + "_cut.mp4")
+    k = 2
+    while not a.out and out.exists():
+        out = v.with_name(f"{v.stem}_cut{k}.mp4"); k += 1
+    log(f"• 1/1 Огтолж байна: {len(keep)} хэсэг, нийт {total/60:.1f} мин"
+        + (" (нарийн, дахин кодлоно)" if a.precise else " (хурдан)") + "...")
+    if a.precise:
+        inputs, flt, cat = [], [], ""
+        for i, (b, e) in enumerate(keep):
+            inputs += ["-ss", f"{b:.3f}", "-t", f"{e - b:.3f}", "-i", str(v)]
+            flt.append(f"[{i}:v:0]setpts=PTS-STARTPTS,format=yuv420p[v{i}]")
+            if has_a:
+                flt.append(f"[{i}:a:0]aformat=sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
+            cat += f"[v{i}]" + (f"[a{i}]" if has_a else "")
+        flt.append(f"{cat}concat=n={len(keep)}:v=1:a={1 if has_a else 0}[cv]" + ("[ca]" if has_a else ""))
+        maps = ["-map", "[cv]"] + (["-map", "[ca]"] if has_a else [])
+        run_progress(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(flt), *maps,
+                      "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k",
+                      "-movflags", "+faststart", str(out)], total)
+    else:
+        tmp = Path(tempfile.mkdtemp(prefix="cinego_cut_"))
+        lst = tmp / "list.txt"
+        lines = []
+        for i, (b, e) in enumerate(keep):
+            part = tmp / f"p{i:03d}.mp4"
+            run(["ffmpeg", "-y", "-ss", f"{b:.3f}", "-i", str(v), "-t", f"{e - b:.3f}", "-map", "0:v:0",
+                 "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero", str(part)])
+            lines.append(f"file '{part.as_posix()}'")
+            log(f"      {i + 1}/{len(keep)}")
+        lst.write_text("\n".join(lines), encoding="utf-8")
+        run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(lst), "-map", "0", "-c", "copy",
+             "-movflags", "+faststart", str(out)])
+    log(f"\n✔ Бэлэн: {out}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    pc = sub.add_parser("cut")
+    pc.add_argument("--video", required=True)
+    pc.add_argument("--out")
+    pc.add_argument("--segments", required=True, help="10.5-60,120-300 (секунд)")
+    pc.add_argument("--mode", default="keep", choices=["keep", "remove"])
+    pc.add_argument("--precise", action="store_true")
+    for name in ("trailer", "poster", "logo"):
+        p = sub.add_parser(name)
+        p.add_argument("--video", required=True)
+        p.add_argument("--out")
+        p.add_argument("--logo")
+        p.add_argument("--pos", default="tr", choices=["tl", "tr", "bl", "br", "xy"])
+        p.add_argument("--lx", type=float, default=None, help="Логоны зүүн дээд булан: өргөний хувь (0–1)")
+        p.add_argument("--ly", type=float, default=None, help="Логоны зүүн дээд булан: өндрийн хувь (0–1)")
+        p.add_argument("--logo-size", type=float, default=0.12)
+        p.add_argument("--opacity", type=float, default=0.9)
+        p.add_argument("--title", default="")
+        p.add_argument("--subtitle", default="")
+        p.add_argument("--price", default="")
+        p.add_argument("--contact", default="")
+        p.add_argument("--brand", default="CineGo")
+        if name == "trailer":
+            p.add_argument("--length", default="60")
+            p.add_argument("--aspect", default="16:9", choices=list(SIZES))
+            p.add_argument("--endcard", action="store_true")
+        if name == "poster":
+            p.add_argument("--size", default="4:5", choices=list(SIZES))
+    a = ap.parse_args()
+    {"trailer": cmd_trailer, "poster": cmd_poster, "logo": cmd_logo, "cut": cmd_cut}[a.cmd](a)
+
+
+def cli():
+    try:
+        main()
+    except Exception as e:
+        log(f"\n✖ Алдаа: {e}")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    cli()
