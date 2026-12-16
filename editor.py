@@ -12,7 +12,9 @@ import tempfile
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import ttk
+import inapp as messagebox
+from inapp import InAppWindow
 
 import customtkinter as ctk
 
@@ -81,7 +83,7 @@ def save(p, data):
     os.replace(tmp, p)
 
 
-class Editor(ctk.CTkToplevel):
+class Editor(InAppWindow):
     def __init__(self, master, work, video, engine="claude", python_exe=None, on_regen=None):
         super().__init__(master, fg_color="#0E0F13")
         self.title("CineGo Студи — Орчуулга засах")

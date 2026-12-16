@@ -9,6 +9,7 @@ import tkinter as tk
 from pathlib import Path
 
 import customtkinter as ctk
+from inapp import InAppWindow
 from PIL import Image
 
 WIN = sys.platform == "win32"
@@ -76,7 +77,7 @@ def font(size=13, weight="normal"):
     return ctk.CTkFont(family="Segoe UI", size=size, weight=weight)
 
 
-class Player(ctk.CTkToplevel):
+class Player(InAppWindow):
     def __init__(self, master, files, select=None, cut_mode=False, on_cut=None):
         super().__init__(master, fg_color="#0E0F13")
         self.title("CineGo Студи — " + ("Огтлох" if cut_mode else "Үзэх"))

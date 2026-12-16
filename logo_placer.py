@@ -8,6 +8,7 @@ import tkinter as tk
 from pathlib import Path
 
 import customtkinter as ctk
+from inapp import InAppWindow
 from PIL import Image, ImageTk
 
 from player import duration, fmt, frame_at
@@ -20,7 +21,7 @@ def font(size=13, weight="normal"):
     return ctk.CTkFont(family="Segoe UI", size=size, weight=weight)
 
 
-class LogoPlacer(ctk.CTkToplevel):
+class LogoPlacer(InAppWindow):
     def __init__(self, master, video, logo, size=0.12, opacity=0.85, x=None, y=None, on_save=None):
         super().__init__(master, fg_color="#0E0F13")
         self.title("CineGo Студи — Лого байрлуулах")

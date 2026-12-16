@@ -8,7 +8,8 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import filedialog
+import inapp as messagebox
 
 try:
     import customtkinter as ctk
@@ -79,7 +80,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "3.1"
+VERSION = "3.2"
 SIDE = "#101217"
 
 
@@ -358,9 +359,9 @@ class App(ctk.CTk):
         if not repo:
             if silent:
                 return
-            d = ctk.CTkInputDialog(title="Шинэчлэлтийн эх сурвалж",
-                                   text="GitHub repo-ийн нэрийг бичнэ үү\n(жишээ: myname/cinego-studi):")
-            v = (d.get_input() or "").strip().replace("https://github.com/", "").strip("/")
+            v = (messagebox.askstring("Шинэчлэлтийн эх сурвалж",
+                                      "GitHub repo-ийн нэрийг бичнэ үү\n(жишээ: myname/cinego-studi):",
+                                      parent=self) or "").strip().replace("https://github.com/", "").strip("/")
             if "/" not in v:
                 return
             (HERE / "update_source.txt").write_text(v, encoding="utf-8")
@@ -664,8 +665,7 @@ class App(ctk.CTk):
             text_color=GOOD if ok else TEXT_DIM)
 
     def _ask(self, title, text, show=None):
-        d = ctk.CTkInputDialog(title=title, text=text)
-        return (d.get_input() or "").strip()
+        return (messagebox.askstring(title, text, parent=self, show=show) or "").strip()
 
     def tg_login(self):
         import json
@@ -708,7 +708,7 @@ class App(ctk.CTk):
                 try:
                     client.sign_in(phone, code)
                 except SessionPasswordNeededError:
-                    pw = self._ask("Telegram", "Хоёр шатлалт нууц үг (2FA):")
+                    pw = self._ask("Telegram", "Хоёр шатлалт нууц үг (2FA):", show="•")
                     client.sign_in(password=pw)
             me = client.get_me()
             (HERE / "telegram.json").write_text(json.dumps({"api_id": int(api_id), "api_hash": api_hash}),
