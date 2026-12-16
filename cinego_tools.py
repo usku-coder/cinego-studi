@@ -293,6 +293,114 @@ def cmd_poster(a):
     log(f"\n✔ Бэлэн: {out}")
 
 
+# ---------------------------------------------------------------- Gemini Nano Banana постер
+AI_MODELS = [m for m in (os.environ.get("KINO_IMAGE_MODEL"), "gemini-nano-banana-3",
+                         "gemini-3.1-flash-image", "gemini-2.5-flash-image") if m]
+
+
+def _here():
+    return Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
+
+
+def gemini_key():
+    k = os.environ.get("GEMINI_API_KEY")
+    if k:
+        return k.strip()
+    p = _here() / "gemini_key.txt"
+    if p.exists():
+        raw = p.read_bytes()
+        for enc in ("utf-8-sig", "utf-16"):
+            try:
+                k = "".join(raw.decode(enc).replace("\x00", "").split())
+                if len(k) > 20 and k.isascii():
+                    return k
+            except UnicodeDecodeError:
+                pass
+    raise RuntimeError("Gemini API түлхүүр алга. Дубляж цэсэнд Gemini-г сонгоод түлхүүрээ хадгална уу.")
+
+
+def nano_banana(prompt, images, aspect):
+    import base64, io as _io, json, urllib.error, urllib.request
+    key = gemini_key()
+    parts = [{"text": prompt}]
+    for im in images:
+        b = _io.BytesIO()
+        im.convert("RGB").save(b, "JPEG", quality=88)
+        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(b.getvalue()).decode()}})
+    body = json.dumps({"contents": [{"role": "user", "parts": parts}],
+                       "generationConfig": {"responseModalities": ["IMAGE", "TEXT"],
+                                            "imageConfig": {"aspectRatio": aspect}}}).encode("utf-8")
+    last = ""
+    for model in AI_MODELS:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json",
+                                                               "x-goog-api-key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                data = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode("utf-8", "ignore")[:400]
+            if e.code == 404:
+                last = f"{model}: олдсонгүй"
+                continue
+            if e.code == 429 or "free" in msg.lower() or "billing" in msg.lower() or "quota" in msg.lower():
+                raise RuntimeError("Gemini зураг үүсгэх нь төлбөртэй (үнэгүй хязгаарт ордоггүй). "
+                                   "aistudio.google.com → Billing-ийг идэвхжүүлнэ үү.\n" + msg[:200])
+            raise RuntimeError(f"Gemini алдаа {e.code}: {msg}")
+        for c in data.get("candidates", []):
+            for part in c.get("content", {}).get("parts", []):
+                inl = part.get("inline_data") or part.get("inlineData")
+                if inl and inl.get("data"):
+                    log(f"      Загвар: {model}")
+                    return Image.open(_io.BytesIO(base64.b64decode(inl["data"]))).convert("RGB")
+        last = f"{model}: зураг буцаасангүй ({str(data)[:200]})"
+    raise RuntimeError("Gemini зураг үүсгэсэнгүй. " + last)
+
+
+def cmd_aiposter(a):
+    log("• 1/3 Киноноос шилдэг кадруудыг сонгож байна...")
+    frames = sorted(grab_frames(a.video, n=14), key=score, reverse=True)[:3]
+    for f in frames:
+        f.thumbnail((1024, 1024))
+    W, H = SIZES[a.size]
+    title = a.title or Path(a.video).stem
+    style = (a.prompt or "").strip()
+    log("• 2/3 Gemini Nano Banana постер зурж байна (~$0.04)...")
+    if a.text_mode == "ai":
+        prompt = (f"Design a professional cinematic movie poster, aspect ratio {a.size}. Use the attached film stills "
+                  f"as reference for the characters, setting, colours and mood (keep the actors recognisable). "
+                  f"Write this text exactly, in Mongolian Cyrillic, spelled letter-for-letter: title «{title}»"
+                  + (f", tagline «{a.subtitle}»" if a.subtitle else "")
+                  + ", a badge «МОНГОЛ ХЭЛЭЭР»"
+                  + (f", price «{a.price}»" if a.price else "")
+                  + (f", small footer «{a.contact}»" if a.contact else "")
+                  + ". Bold, readable typography; high-end streaming-service key art."
+                  + (f" Style: {style}." if style else ""))
+    else:
+        prompt = (f"Create cinematic movie key art, aspect ratio {a.size}, using the attached film stills as reference "
+                  f"for the characters, setting, colours and mood (keep the actors recognisable). Dramatic lighting, "
+                  f"rich detail, high-end streaming-service poster look. Leave the lower 40% darker and calm for a title. "
+                  f"IMPORTANT: no text, no letters, no logos anywhere in the image."
+                  + (f" Style: {style}." if style else ""))
+    img = nano_banana(prompt, frames, a.size)
+    log("• 3/3 Эцсийн постерыг бэлдэж байна...")
+    if a.text_mode == "ai":
+        img = cover(img, W, H).convert("RGBA")
+        u = min(W, H) / 1080
+        paste_logo(img, a.logo, 64 * u, 64 * u, 200 * u)
+        img = img.convert("RGB")
+    else:
+        img = render_poster([img], W, H, title, a.subtitle, a.price, a.contact, a.logo, a.brand)
+    v = Path(a.video)
+    k = 1
+    out = Path(a.out) if a.out else v.with_name(f"{v.stem}_poster_ai_{a.size.replace(':', 'x')}.png")
+    while not a.out and out.exists():
+        k += 1
+        out = v.with_name(f"{v.stem}_poster_ai_{a.size.replace(':', 'x')}_{k}.png")
+    img.save(out)
+    log(f"\n✔ Бэлэн: {out}")
+
+
 # ---------------------------------------------------------------- трейлер
 def loudness(video, d):
     r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-vn", "-map", "0:a:0",
@@ -481,7 +589,7 @@ def main():
     pc.add_argument("--segments", required=True, help="10.5-60,120-300 (секунд)")
     pc.add_argument("--mode", default="keep", choices=["keep", "remove"])
     pc.add_argument("--precise", action="store_true")
-    for name in ("trailer", "poster", "logo"):
+    for name in ("trailer", "poster", "logo", "aiposter"):
         p = sub.add_parser(name)
         p.add_argument("--video", required=True)
         p.add_argument("--out")
@@ -500,10 +608,13 @@ def main():
             p.add_argument("--length", default="60")
             p.add_argument("--aspect", default="16:9", choices=list(SIZES))
             p.add_argument("--endcard", action="store_true")
-        if name == "poster":
+        if name in ("poster", "aiposter"):
             p.add_argument("--size", default="4:5", choices=list(SIZES))
+        if name == "aiposter":
+            p.add_argument("--prompt", default="", help="Нэмэлт хүсэлт (хэв маяг)")
+            p.add_argument("--text-mode", default="overlay", choices=["overlay", "ai"])
     a = ap.parse_args()
-    {"trailer": cmd_trailer, "poster": cmd_poster, "logo": cmd_logo, "cut": cmd_cut}[a.cmd](a)
+    {"trailer": cmd_trailer, "poster": cmd_poster, "logo": cmd_logo, "cut": cmd_cut, "aiposter": cmd_aiposter}[a.cmd](a)
 
 
 def cli():

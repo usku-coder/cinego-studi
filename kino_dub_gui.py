@@ -79,7 +79,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "2.6"
+VERSION = "2.7"
 SIDE = "#101217"
 
 
@@ -947,6 +947,25 @@ class App(ctk.CTk):
         self.p_price = self._entry(r, "Үнэ", "price", "5,000₮")
         self.p_contact = self._entry(r, "Холбоо барих", "contact", "Messenger-ээр захиалаарай · CineGo")
         self.p_size = self._seg(r, "Хэмжээ", ["FB пост 4:5", "Story 9:16", "1:1", "16:9"])
+        self.p_method = self._seg(l, "Арга", ["Киноны кадраар (үнэгүй)", "✨ Gemini Nano Banana"],
+                                  self.cfg.get("p_method", "Киноны кадраар (үнэгүй)"))
+        self.p_method.configure(command=lambda v: (self._remember("p_method", v), self._ai_toggle()))
+        self.ai_box = ctk.CTkFrame(tab, fg_color="transparent")
+        self.p_prompt = self._entry(self.ai_box, "Gemini-д хүсэлт — хэв маяг, өнгө, уур амьсгал (заавал биш)", "p_prompt",
+                                    "", "Жишээ: бороотой шөнө, романтик, улаан өнгө давамгайлсан")
+        self.p_textmode = self._seg(self.ai_box, "Бичвэр", ["Программ бичнэ (монгол үсэг алдаагүй)", "Gemini өөрөө бичнэ"],
+                                    self.cfg.get("p_textmode", "Программ бичнэ (монгол үсэг алдаагүй)"))
+        self.p_textmode.configure(command=lambda v: self._remember("p_textmode", v))
+        ctk.CTkLabel(self.ai_box, text="Gemini-ийн зураг үүсгэх нь төлбөртэй: ~$0.04 (≈130₮) / постер. "
+                                       "Google AI Studio дээр Billing идэвхтэй байх ёстой. Түлхүүр: Дубляж цэсний Gemini.",
+                     font=font(11), text_color=TEXT_DIM, anchor="w", wraplength=760, justify="left").pack(fill="x", padx=18)
+        self._ai_toggle()
+
+    def _ai_toggle(self):
+        if self.p_method.get().startswith("✨"):
+            self.ai_box.pack(fill="x", pady=(4, 0))
+        else:
+            self.ai_box.pack_forget()
 
     def _build_logo(self, tab):
         self.logo_var = ctk.StringVar(value=self.cfg.get("logo", ""))
@@ -1235,11 +1254,19 @@ class App(ctk.CTk):
                 if not self.p_title.get().strip():
                     messagebox.showwarning("Постер", "Киноны нэрийг бичнэ үү.")
                     return
-                cmd = engine_cmd("tools") + ["poster", "--video", video,
+                kind = "aiposter" if self.p_method.get().startswith("✨") else "poster"
+                if kind == "aiposter" and not read_key("gemini"):
+                    messagebox.showwarning("Постер", "Gemini API түлхүүр алга.\nДубляж цэс → Орчуулагч: Gemini → "
+                                           "түлхүүрээ оруулаад «Хадгалах».")
+                    return
+                cmd = engine_cmd("tools") + [kind, "--video", video,
                        "--size", {"FB пост 4:5": "4:5", "Story 9:16": "9:16", "1:1": "1:1",
                                   "16:9": "16:9"}[self.p_size.get()]] + self._common()
                 if logo:
                     cmd += ["--logo", logo]
+                if kind == "aiposter":
+                    cmd += ["--prompt", self.p_prompt.get().strip(),
+                            "--text-mode", "ai" if self.p_textmode.get().startswith("Gemini") else "overlay"]
             else:
                 if not logo or not Path(logo).exists():
                     messagebox.showwarning("Лого", "Лого зургаа сонгоно уу.")
