@@ -79,15 +79,15 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "2.5"
+VERSION = "2.6"
 SIDE = "#101217"
 
 
-class Pages(ctk.CTkFrame):
-    """CTkTabview-ийн оронд: зүүн цэсээр солигддог хуудсууд."""
+class Pages(ctk.CTkScrollableFrame):
+    """CTkTabview-ийн оронд: зүүн цэсээр солигддог хуудсууд (багтахгүй бол гүйлгэнэ)."""
 
     def __init__(self, master, names, on_change):
-        super().__init__(master, fg_color=CARD, corner_radius=16)
+        super().__init__(master, fg_color=CARD, corner_radius=16, scrollbar_button_color=CARD2)
         self._frames = {n: ctk.CTkFrame(self, fg_color="transparent") for n in names}
         self._cur = None
         self._on_change = on_change
@@ -106,6 +106,10 @@ class Pages(ctk.CTkFrame):
             self._frames[self._cur].pack_forget()
         self._cur = name
         self._frames[name].pack(fill="both", expand=True, padx=6, pady=12)
+        try:
+            self._parent_canvas.yview_moveto(0)
+        except Exception:
+            pass
         self._on_change()
 
     def configure(self, state=None, **kw):
@@ -197,6 +201,8 @@ class App(ctk.CTk):
         sh = int(self.winfo_screenheight() / max(sc, 1.0)) - 90
         sw = int(self.winfo_screenwidth() / max(sc, 1.0)) - 40
         self.geometry(f"{min(1120, sw)}x{max(620, min(860, sh))}+30+10")
+        if WIN and sh < 860:                     # жижиг дэлгэц / томруулсан тохиргоо: бүтэн дэлгэцээр
+            self.after(50, lambda: self.state("zoomed"))
         self.minsize(1000, 620)
         self.proc = None
         self.q = queue.Queue()
@@ -267,7 +273,7 @@ class App(ctk.CTk):
 
         # ---- хуудасны гарчиг
         hdr = ctk.CTkFrame(main, fg_color="transparent")
-        hdr.pack(fill="x", pady=(20, 10))
+        hdr.pack(fill="x", pady=(14, 8))
         self.page_title = ctk.CTkLabel(hdr, text="", font=font(24, "bold"), anchor="w")
         self.page_title.pack(anchor="w")
         self.page_sub = ctk.CTkLabel(hdr, text="", font=font(13), text_color=TEXT_DIM, anchor="w")
@@ -299,8 +305,17 @@ class App(ctk.CTk):
         self.video_var.trace_add("write", lambda *_: self.after(50, self.refresh_movie))
 
         # ---- хуудсууд
+        # ---- бичвэр (лог) — доор, тогтмол өндөртэй
+        c4 = ctk.CTkFrame(main, fg_color=CARD, corner_radius=16, height=72)
+        c4.pack(side="bottom", fill="x", pady=(0, 4))
+        c4.pack_propagate(False)
+        self.log = ctk.CTkTextbox(c4, font=ctk.CTkFont(family="Consolas", size=12),
+                                  fg_color="#111318", text_color="#C9CED8", wrap="word", corner_radius=10)
+        self.log.pack(fill="both", expand=True, padx=8, pady=8)
+        self.log.configure(state="disabled")
+
         self.tabs = Pages(main, [p[0] for p in self.PAGES], self.on_tab)
-        self.tabs.pack(fill="x", pady=(0, 10))
+        self.tabs.pack(fill="both", expand=True, pady=(0, 10))
         self._build_dub(self.tabs.tab("Дубляж"))
         self._build_voices(self.tabs.tab("Хоолой"))
         self._build_trailer(self.tabs.tab("Трейлер"))
@@ -308,13 +323,6 @@ class App(ctk.CTk):
         self._build_logo(self.tabs.tab("Лого"))
         self._build_cut(self.tabs.tab("Огтлох"))
 
-        # ---- бичвэр (лог)
-        c4 = ctk.CTkFrame(main, fg_color=CARD, corner_radius=16)
-        c4.pack(fill="both", expand=True)
-        self.log = ctk.CTkTextbox(c4, font=ctk.CTkFont(family="Consolas", size=12), height=50,
-                                  fg_color="#111318", text_color="#C9CED8", wrap="word", corner_radius=10)
-        self.log.pack(fill="both", expand=True, padx=10, pady=10)
-        self.log.configure(state="disabled")
 
         try:
             import mnkeys
