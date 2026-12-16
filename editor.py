@@ -312,6 +312,7 @@ class Editor(ctk.CTkToplevel):
         c = self.chars.setdefault(name, {"gender": "f" if code.startswith("F") else "m",
                                          "age": "adult", "lines": 0})
         c["voice"] = code
+        c["manual"] = True
         self.status.configure(text=f"«{name}» → {code}  (хадгалахад бүх мөрөнд нь)", text_color="#F2C14E")
         self.mark_dirty_speaker(name)
 

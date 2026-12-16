@@ -79,7 +79,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "3.0"
+VERSION = "3.1"
 SIDE = "#101217"
 
 
@@ -180,7 +180,7 @@ class Card(ctk.CTkFrame):
 
 class App(ctk.CTk):
     PAGES = [
-        ("Татах", "📥", "YouTube-ээс татах", "Холбоосоор нь видеог хадмалтай нь хамт татаж, дубляжид бэлдэнэ"),
+        ("Татах", "📥", "YouTube / Telegram-аас татах", "Холбоосоор нь видеог (боломжтой бол хадмалтай нь) татаж, дубляжид бэлдэнэ"),
         ("Дубляж", "🎙", "Монгол дуу оруулах", "Орчуулж, дүр бүрт хоолой оноогоод монгол дуутай видео гаргана"),
         ("Хоолой", "🗣", "Хоолойнууд", "Хоолой сонсох, шинэ хоолой үүсгэх, ElevenLabs хоолой татах"),
         ("Трейлер", "🎬", "Трейлер", "Киноны хамгийн хүчтэй мөчүүдээр сурталчилгааны трейлер хийнэ"),
@@ -342,7 +342,8 @@ class App(ctk.CTk):
         self.after(2500, lambda: self.check_update(silent=True))
 
     # ---------- шинэчлэлт (GitHub)
-    PROTECTED = {"api_key.txt", "gemini_key.txt", "elevenlabs_key.txt", "voices.json", "settings.json"}
+    PROTECTED = {"api_key.txt", "gemini_key.txt", "elevenlabs_key.txt", "voices.json", "settings.json",
+                 "telegram.json", "telegram.session", "update_source.txt"}
 
     def _update_repo(self):
         f = HERE / "update_source.txt"
@@ -599,7 +600,7 @@ class App(ctk.CTk):
         row = ctk.CTkFrame(tab, fg_color="transparent"); row.pack(fill="x", padx=18, pady=(8, 10))
         self.dl_url = ctk.StringVar()
         ctk.CTkEntry(row, textvariable=self.dl_url, height=42, font=font(13), fg_color=CARD2, border_width=0,
-                     placeholder_text="https://www.youtube.com/watch?v=...").pack(side="left", fill="x", expand=True)
+                     placeholder_text="YouTube эсвэл Telegram холбоос: https://youtu.be/...  ·  https://t.me/суваг/123").pack(side="left", fill="x", expand=True)
 
         def paste():
             try:
@@ -631,6 +632,13 @@ class App(ctk.CTk):
                 self.dl_dir.set(d); self._remember("dl_dir", d)
         ctk.CTkButton(fr, text="Хавтас", width=70, height=30, fg_color=CARD2, hover_color="#323745",
                       font=font(11), command=pick_dir).pack(side="left", padx=(6, 0))
+        tgr = ctk.CTkFrame(tab, fg_color="transparent"); tgr.pack(fill="x", padx=18, pady=(10, 0))
+        ctk.CTkLabel(tgr, text="✈ Telegram", font=font(13, "bold"), text_color="#2AABEE").pack(side="left")
+        self.tg_status = ctk.CTkLabel(tgr, text="", font=font(11), text_color=TEXT_DIM)
+        self.tg_status.pack(side="left", padx=10)
+        ctk.CTkButton(tgr, text="Telegram нэвтрэх", width=140, height=30, fg_color="#2AABEE", hover_color="#1E8FC8",
+                      font=font(12, "bold"), command=self.tg_login).pack(side="right")
+        self._tg_status()
         ctk.CTkLabel(tab, text="⚠ Зөвхөн эрх бүхий видео татна уу (өөрийн, Creative Commons эсвэл эзэмшигчээс "
                                "зөвшөөрөл авсан). Бусдын киног зөвшөөрөлгүй татаж зарах нь зохиогчийн эрх зөрчинө.",
                      font=font(11), text_color="#E8B04A", anchor="w", justify="left", wraplength=780).pack(
@@ -646,6 +654,74 @@ class App(ctk.CTk):
         self.tabs.set("Дубляж")
         self.write("Видеон дээрх хадмалыг уншиж байна (2 цагийн кинонд ~15–25 мин)...\n")
         self._launch(engine_cmd("tools") + ["ocr", "--video", v])
+
+    # ---------- Telegram
+    def _tg_status(self):
+        ok = (HERE / "telegram.json").exists() and (HERE / "telegram.session").exists()
+        self.tg_status.configure(
+            text="✓ Нэвтэрсэн — хаалттай сувгийн видео ч татагдана" if ok else
+            "Нээлттэй сувгийн холбоос нэвтрэлтгүй ажиллана. Хаалттай сувагт нэвтэрнэ үү.",
+            text_color=GOOD if ok else TEXT_DIM)
+
+    def _ask(self, title, text, show=None):
+        d = ctk.CTkInputDialog(title=title, text=text)
+        return (d.get_input() or "").strip()
+
+    def tg_login(self):
+        import json
+        if not messagebox.askyesno("Telegram нэвтрэх",
+                                   "1. my.telegram.org руу утасны дугаараараа нэвтэрнэ\n"
+                                   "2. «API development tools» → App title: CineGo, Platform: Desktop → Create\n"
+                                   "3. Гарч ирсэн api_id, api_hash-ийг дараагийн цонхонд оруулна\n\n"
+                                   "Таны Telegram бүртгэл энэ компьютерт л хадгалагдана. Үргэлжлүүлэх үү?"):
+            return
+        api_id = self._ask("Telegram", "api_id (зөвхөн тоо):")
+        api_hash = self._ask("Telegram", "api_hash:")
+        if not api_id.isdigit() or len(api_hash) < 20:
+            messagebox.showwarning("Telegram", "api_id эсвэл api_hash буруу байна.")
+            return
+        try:
+            from telethon.sync import TelegramClient
+            from telethon.errors import SessionPasswordNeededError
+        except ImportError:
+            if FROZEN:
+                messagebox.showerror("Telegram", "Энэ хувилбарт Telegram модуль алга.")
+                return
+            self.write("Telethon суулгаж байна...\n"); self.update()
+            subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "telethon"],
+                           capture_output=True, **({"creationflags": 0x08000000} if WIN else {}))
+            import importlib; importlib.invalidate_caches()
+            from telethon.sync import TelegramClient
+            from telethon.errors import SessionPasswordNeededError
+        import asyncio
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        client = TelegramClient(str(HERE / "telegram"), int(api_id), api_hash, loop=loop)
+        try:
+            client.connect()
+            if not client.is_user_authorized():
+                phone = self._ask("Telegram", "Утасны дугаар (+976XXXXXXXX):")
+                if not phone:
+                    return
+                client.send_code_request(phone)
+                code = self._ask("Telegram", "Telegram-д ирсэн кодыг оруулна уу:")
+                try:
+                    client.sign_in(phone, code)
+                except SessionPasswordNeededError:
+                    pw = self._ask("Telegram", "Хоёр шатлалт нууц үг (2FA):")
+                    client.sign_in(password=pw)
+            me = client.get_me()
+            (HERE / "telegram.json").write_text(json.dumps({"api_id": int(api_id), "api_hash": api_hash}),
+                                                encoding="utf-8")
+            self.write(f"✓ Telegram-аар нэвтэрлээ: {getattr(me, 'first_name', '')}\n")
+        except Exception as e:
+            messagebox.showerror("Telegram", f"Нэвтэрч чадсангүй:\n{e}")
+        finally:
+            try:
+                client.disconnect()
+            except Exception:
+                pass
+            self._tg_status()
 
     def _build_dub(self, tab):
         self._file_row(tab, "Хадмал", self.srt_var, self.pick_srt,
@@ -1298,7 +1374,7 @@ class App(ctk.CTk):
         if self.tabs.get() == "Татах":
             url = self.dl_url.get().strip()
             if not url.startswith(("http://", "https://")):
-                messagebox.showwarning("Татах", "YouTube-ийн холбоосыг (https://...) буулгана уу.")
+                messagebox.showwarning("Татах", "YouTube эсвэл Telegram холбоосыг (https://...) буулгана уу.")
                 return
             cmd = engine_cmd("tools") + ["download", "--url", url, "--out-dir", self.dl_dir.get().strip(),
                                          "--quality", self.dl_q.get().rstrip("p")]

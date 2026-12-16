@@ -10,3 +10,6 @@ _huuchin/
 dist/
 *_dub/
 *_dub_test/
+telegram.json
+telegram.session
+telegram.session-journal

@@ -534,7 +534,101 @@ def _ensure_ytdlp(upgrade=False):
         return True
 
 
+def _ensure_pkg(mod, pkg):
+    try:
+        __import__(mod)
+        return True
+    except ImportError:
+        if getattr(sys, "frozen", False):
+            return False
+        log(f"      {pkg} суулгаж байна, нэг удаа...")
+        r = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", pkg], capture_output=True, **NOWIN)
+        import importlib
+        importlib.invalidate_caches()
+        return r.returncode == 0
+
+
+def parse_tg(url):
+    """t.me/<суваг>/<id>  эсвэл  t.me/c/<дотоод id>/<id>  (хаалттай)."""
+    import re as _re
+    m = _re.search(r"t\.me/(?:s/)?c/(\d+)/(?:\d+/)?(\d+)", url)
+    if m:
+        return int("-100" + m.group(1)), int(m.group(2)), True
+    m = _re.search(r"t\.me/(?:s/)?([A-Za-z0-9_]{4,})/(\d+)", url)
+    if m:
+        return m.group(1), int(m.group(2)), False
+    return None
+
+
+def download_telegram(url, out_dir):
+    tg = parse_tg(url)
+    if not tg:
+        raise RuntimeError("Telegram холбоос танигдсангүй. Жишээ: https://t.me/сувгийн_нэр/123")
+    peer, mid, private = tg
+    cfg_p, sess = _here() / "telegram.json", _here() / "telegram"
+    if not cfg_p.exists() or not Path(str(sess) + ".session").exists():
+        raise RuntimeError("Telegram-аар нэвтрээгүй байна. «Татах» цэсний «Telegram нэвтрэх» товчийг дарна уу.")
+    if not _ensure_pkg("telethon", "telethon"):
+        raise RuntimeError("Telethon суулгаж чадсангүй.")
+    import json, asyncio
+    from telethon.sync import TelegramClient
+    cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    client = TelegramClient(str(sess), int(cfg["api_id"]), cfg["api_hash"], loop=loop)
+    client.connect()
+    try:
+        if not client.is_user_authorized():
+            raise RuntimeError("Telegram-ын нэвтрэлт хүчингүй болсон — дахин нэвтэрнэ үү.")
+        msg = client.get_messages(peer, ids=mid)
+        if not msg or not msg.media:
+            raise RuntimeError("Тэр мессежид видео алга (эсвэл та тэр сувагт нэгдээгүй).")
+        name = (getattr(msg.file, "name", None) or f"telegram_{str(peer).lstrip('-')}_{mid}{msg.file.ext or '.mp4'}")
+        name = "".join(c for c in name if c not in '<>:"/\\|?*').strip() or f"telegram_{mid}.mp4"
+        target = Path(out_dir) / name
+        size = msg.file.size or 0
+        log(f"      {name}  ·  {size / 1e9:.2f} GB" if size > 1e9 else f"      {name}  ·  {size / 1e6:.0f} MB")
+        last = [-1]
+
+        def prog(cur, tot):
+            pct = int(cur * 100 / (tot or 1))
+            if pct != last[0]:
+                last[0] = pct
+                log(f"      {min(pct, 99)}/100")
+        path = client.download_media(msg, file=str(target), progress_callback=prog)
+        cap = (msg.message or "").strip()
+        return Path(path), cap
+    finally:
+        client.disconnect()
+
+
 def cmd_download(a):
+    out_dir0 = Path(a.out_dir or (Path.home() / "Downloads" / "CineGo"))
+    if "t.me/" in a.url or "telegram.me/" in a.url:
+        out_dir0.mkdir(parents=True, exist_ok=True)
+        log("• 1/2 Telegram-аас татаж байна...")
+        path, cap = None, ""
+        tg = parse_tg(a.url)
+        if tg and not tg[2] and _ensure_ytdlp():
+            try:                                            # нээлттэй суваг — нэвтрэлтгүй оролдоно
+                import yt_dlp
+                with yt_dlp.YoutubeDL({"outtmpl": str(out_dir0 / "%(title).80s [tg%(id)s].%(ext)s"),
+                                       "quiet": True, "no_warnings": True, "windowsfilenames": True}) as y:
+                    info = y.extract_info(a.url, download=True)
+                    path = Path(y.prepare_filename(info))
+            except Exception:
+                path = None
+        if path is None or not path.exists():
+            path, cap = download_telegram(a.url, out_dir0)
+        if path.suffix.lower() != ".mp4":
+            log("      MP4 болгож байна...")
+            mp4 = path.with_suffix(".mp4")
+            run(["ffmpeg", "-y", "-i", str(path), "-c", "copy", "-movflags", "+faststart", str(mp4)])
+            path.unlink(missing_ok=True)
+            path = mp4
+        log("• 2/2 Бэлэн." + (f"  Тайлбар: {cap[:80]}" if cap else ""))
+        log(f"\n✔ Бэлэн: {path}")
+        return
     if not _ensure_ytdlp():
         raise RuntimeError("yt-dlp суулгаж чадсангүй (интернэт?)")
     out_dir = Path(a.out_dir or (Path.home() / "Downloads" / "CineGo"))

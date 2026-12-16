@@ -61,7 +61,7 @@ BATCH = 40                      # нэг удаад орчуулах мөрий�
 TRANSLATE_PARALLEL = 3          # зэрэг илгээх хүсэлтийн тоо (Claude)
 TTS_PARALLEL = 6                # зэрэг үүсгэх дууны тоо
 VOICE_SR = 24000                # монгол ярианы замын sample rate
-MAX_SPEEDUP = 1.6               # багтахгүй бол хамгийн ихдээ хэд дахин хурдлуулах
+MAX_SPEEDUP = 1.7               # багтахгүй бол хамгийн ихдээ хэд дахин хурдлуулах
 VOICE_GAIN = 1.0                # монгол ярианы чанга
 BG_GAIN = 0.9                   # хөгжим/чимээний чанга
 
@@ -283,7 +283,9 @@ def analyze_prosody(work, wav, segs):
     """Мөр бүрийн эх ярианы чанга, өнгө (F0), хэлбэлзэл, хурдыг хэмжинэ."""
     out = work / "prosody.json"
     if out.exists():
-        return load_json(out)
+        old = load_json(out)
+        if old.get("_v") == 2:
+            return old
     log("• Эх жүжигчдийн ярианы өнгө аясыг шинжилж байна...")
     SR = 8000
     raw = run(["ffmpeg", "-v", "error", "-i", str(wav), "-ac", "1", "-ar", str(SR), "-f", "s16le", "-"]).stdout
@@ -291,30 +293,43 @@ def analyze_prosody(work, wav, segs):
     from numpy.lib.stride_tricks import sliding_window_view
     FL, HOP = 320, 160
     res = {}
+    PAD = 0.3
+    lo, hi = SR // 500, SR // 70
     for s in segs:
-        a = x[int(s["start"] * SR):int(s["end"] * SR)].astype(np.float32) / 32768.0
+        t0 = max(0.0, s["start"] - PAD)
+        a = x[int(t0 * SR):int((s["end"] + PAD) * SR)].astype(np.float32) / 32768.0
         if len(a) < FL * 3:
             continue
         fr = sliding_window_view(a, FL)[::HOP]
         db = 20 * np.log10(np.sqrt((fr ** 2).mean(1)) + 1e-6)
         loud = float(np.percentile(db, 90))
-        voiced = fr[db > loud - 10][:80]
-        f0s = []
-        if len(voiced):
-            v = voiced - voiced.mean(1, keepdims=True)
-            sp = np.fft.rfft(v, 2 * FL, axis=1)
-            ac = np.fft.irfft(np.abs(sp) ** 2, axis=1)[:, :FL]
-            lo, hi = SR // 400, SR // 70
-            seg_ac = ac[:, lo:hi]
-            peak = seg_ac.argmax(1) + lo
-            strength = seg_ac.max(1) / (ac[:, 0] + 1e-9)
-            f0s = (SR / peak[strength > 0.45]).tolist()
+        v = fr - fr.mean(1, keepdims=True)
+        sp = np.fft.rfft(v, 2 * FL, axis=1)
+        ac = np.fft.irfft(np.abs(sp) ** 2, axis=1)[:, :FL]
+        seg_ac = ac[:, lo:hi]
+        peak = seg_ac.argmax(1) + lo
+        strength = seg_ac.max(1) / (ac[:, 0] + 1e-9)
+        voiced = (strength > 0.45) & (db > loud - 18)
+        f0s = (SR / peak[voiced & (db > loud - 10)])
+        f0s = f0s[(f0s > 60) & (f0s < 450)].tolist()
+        vi = np.where(voiced)[0]
+        on = off = None
+        if len(vi) >= 3:                      # жинхэнэ яриа эхлэх/дуусах цэг (мөрийн эхлэлээс)
+            on = round(t0 + vi[0] * HOP / SR - s["start"], 2)
+            off = round(t0 + (vi[-1] * HOP + FL) / SR - s["start"], 2)
         dur = max(0.3, s["end"] - s["start"])
+        f0 = float(np.median(f0s)) if len(f0s) >= 4 else None
+        g = None
+        if f0:
+            g = "c" if f0 > 290 else ("f" if f0 > 185 else ("m" if f0 < 155 else None))
         res[str(s["i"])] = {
             "db": round(loud, 1),
-            "f0": round(float(np.median(f0s)), 1) if len(f0s) >= 3 else None,
-            "f0sd": round(float(np.std(12 * np.log2(np.array(f0s) / np.median(f0s)))), 2) if len(f0s) >= 3 else 0,
+            "f0": round(f0, 1) if f0 else None,
+            "nf0": len(f0s),
+            "g": g,
+            "f0sd": round(float(np.std(12 * np.log2(np.array(f0s) / np.median(f0s)))), 2) if len(f0s) >= 4 else 0,
             "cps": round(len(s["text"]) / dur, 2),
+            "on": on, "off": off,
         }
     if res:
         med_db = float(np.median([r["db"] for r in res.values()]))
@@ -322,15 +337,19 @@ def analyze_prosody(work, wav, segs):
         for r in res.values():
             r["rel_db"] = round(r["db"] - med_db, 1)
             r["rel_cps"] = round(r["cps"] / med_cps, 2)
+    res["_v"] = 2
     save_json(out, res)
     return res
 
 
 def prosody_hint(p):
     """Орчуулагчид өгөх товч тайлбар."""
-    if not p:
+    if not p or not isinstance(p, dict):
         return ""
     h = []
+    g = p.get("g")
+    if g and p.get("nf0", 0) >= 6:
+        h.append({"m": "эрэгтэй хоолой", "f": "эмэгтэй хоолой", "c": "хүүхэд/өндөр хоолой"}[g])
     d = p.get("rel_db", 0)
     if d > 8:
         h.append("маш чанга (хашхирсан байж магадгүй)")
@@ -354,13 +373,13 @@ def speaker_pitch(tr, pros):
     """Дүр бүрийн дундаж өнгөтэй харьцуулсан мөрийн өнгө (хагас тон)."""
     by = {}
     for k, t in tr.items():
-        f = (pros.get(k) or {}).get("f0")
+        f = (pros.get(k) or {}).get("f0") if isinstance(pros.get(k), dict) else None
         if f:
             by.setdefault(t.get("speaker"), []).append(f)
     med = {sp: float(np.median(v)) for sp, v in by.items() if len(v) >= 3}
     out = {}
     for k, t in tr.items():
-        f = (pros.get(k) or {}).get("f0")
+        f = (pros.get(k) or {}).get("f0") if isinstance(pros.get(k), dict) else None
         m = med.get(t.get("speaker"))
         if f and m:
             out[k] = 12 * np.log2(f / m)
@@ -372,6 +391,11 @@ SYSTEM_PROMPT = """Чи мэргэжлийн кино дубляжийн орч�
 Дүрэм:
 - Монгол хүнд ойлгомжтой, амьд ярианы хэлээр орчуул. Үгчлэхгүй, утга, сэтгэл хөдлөлийг нь буулга.
 - Хүн, газрын нэрийг монголоор галигла (жишээ: 李明 -> Ли Мин, 北京 -> Бээжин, Michael -> Майкл). Нэг нэрийг үргэлж ижилхэн бич.
+- "Киноны мэдээлэл" өгөгдсөн бол түүн дэх дүрийн нэр, хүйс, харилцаа, "чи/та" хэрэглээ, нэр томьёог яг мөрд.
+  Хүн бүр өөрийн насан, байр сууриндаа тохирсон ярианы хэв маягтай байна (ахмад хүн, хүүхэд, дарга, найз).
+- Англи/хятад хэлний бүтцийг бүү хуул: монгол хүн яг ингэж ярих уу гэдгийг бод. Тохирох газар нь
+  "шүү, даа, юм, байх аа, тийм үү" зэрэг ярианы сул үг ашигла. Хэвлэлийн хэл биш, амьд яриа.
+- "voice" талбар дахь "эрэгтэй/эмэгтэй хоолой" нь эх дууны өндрөөр хэмжсэн баримт — speaker, gender-ийг сонгохдоо харгалз.
 - Хараал, бүдүүлэг үгийг зөөлрүүлэлгүй, түүнтэй адил хүчтэй монгол үгээр орчуул.
 - Утгыг БҮРЭН буулга: нэг ч санаа, нэр, тоо, асуулт, хариултыг бүү орхи, бүү товчил.
   Дуу оруулахад тохиромжтой байхын тулд илүү богино, ярианы хэллэг сонго (ойролцоогоор секундэд 14 үсэг),
@@ -469,6 +493,45 @@ def parse_json_array(txt):
     return json.loads(txt[a:b + 1])
 
 
+BRIEF_PROMPT = """Чи кино дубляжийн ахлах редактор. Доорх нь бүтэн киноны хадмал (мөр бүрт [дугаар] эх текст,
+заримд нь эх дууны хүйсийн хэмжилт). Бүх мөрийг уншаад, орчуулагчдад өгөх товч гарын авлага гарга.
+Зөвхөн JSON объект буцаа:
+{"summary": "үйл явдал 3-5 өгүүлбэрээр (монголоор)",
+ "tone": "киноны төрөл, уур амьсгал",
+ "characters": [{"name": "монголоор галигласан нэр", "orig": ["эх хэлээрх нэр/дуудлагууд"],
+                 "gender": "m|f", "age": "child|young|adult|old", "role": "хэн бэ, хэнтэй ямар холбоотой"}],
+ "address": ["хэн хэнд чи/та гэж ханддаг, ах/эгч/багш гэх мэт дуудлага"],
+ "glossary": {"эх үг": "монгол орчуулга"}}"""
+
+
+def film_brief(work, segs, llm, pros, engine):
+    out = work / ("brief.json" if engine == "claude" else f"brief_{engine}.json")
+    if out.exists():
+        return load_json(out)
+    log("      Эхлээд киног бүтнээр нь уншуулж, дүр, харилцааг тогтоож байна...")
+    lines = []
+    for s in segs:
+        h = prosody_hint(pros.get(str(s["i"])) if isinstance(pros.get(str(s["i"])), dict) else None)
+        g = next((x for x in ("эрэгтэй", "эмэгтэй", "хүүхэд") if x in h), "")
+        lines.append(f"[{s['i']}] {s['text']}" + (f"  ({g})" if g else ""))
+    txt = "\n".join(lines)
+    if len(txt) > 120000:                       # маш урт бол жигд түүвэрлэнэ
+        step = len(txt) / 120000
+        keep = lines[::max(1, int(step + 0.999))]
+        txt = "\n".join(keep)
+    try:
+        raw = llm.ask(BRIEF_PROMPT, txt)
+        a, b = raw.find("{"), raw.rfind("}")
+        brief = json.loads(raw[a:b + 1])
+    except Exception as e:
+        log(f"      (Киноны ерөнхий шинжилгээ амжилтгүй: {e} — үргэлжлүүлж байна)")
+        brief = {}
+    save_json(out, brief)
+    if brief.get("characters"):
+        log("      Дүрүүд: " + ", ".join(f"{c.get('name')} ({c.get('gender')})" for c in brief["characters"][:12]))
+    return brief
+
+
 def translate(work, segs, engine="claude", model=None, pros=None):
     pros = pros or {}
     out = work / ("translated.json" if engine == "claude" else f"translated_{engine}.json")
@@ -479,6 +542,9 @@ def translate(work, segs, engine="claude", model=None, pros=None):
     llm = LLM(engine, model)
     batch_n = BATCH if engine == "claude" else 120   # Gemini: цөөн хүсэлт = үнэгүй хязгаарт багтана
     log(f"• 3/7 Орчуулж байна ({len(todo)} мөр, {llm.model})...")
+    brief = film_brief(work, segs, llm, pros, engine)
+    brief_txt = json.dumps(brief, ensure_ascii=False)[:12000] if brief else ""
+    order = {s["i"]: n for n, s in enumerate(segs)}
 
     idx = {s["i"]: s for s in segs}
     batches = [todo[b0:b0 + batch_n] for b0 in range(0, len(todo), batch_n)]
@@ -487,7 +553,7 @@ def translate(work, segs, engine="claude", model=None, pros=None):
         first = batch[0]["i"]
         # өмнөх мөрүүд: орчуулагдсан бол орчуулгатай нь, үгүй бол эх текстээр нь
         context = []
-        for j in range(max(0, first - 12), first):
+        for j in range(max(0, first - 20), first):
             p_ = idx.get(j)
             if not p_:
                 continue
@@ -503,11 +569,16 @@ def translate(work, segs, engine="claude", model=None, pros=None):
             if hint:
                 it["voice"] = hint
             items.append(it)
+        last = order.get(batch[-1]["i"], 0)
+        ahead = [segs[j]["text"] for j in range(last + 1, min(len(segs), last + 7))]
         user = (
-            "Одоог хүртэл гарсан дүрүүд (нэр: хүйс/нас):\n"
+            (("Киноны мэдээлэл (заавал мөрд):\n" + brief_txt + "\n\n") if brief_txt else "")
+            + "Одоог хүртэл гарсан дүрүүд (нэр: хүйс/нас):\n"
             + json.dumps(chars, ensure_ascii=False)
             + "\n\nӨмнөх мөрүүд (зөвхөн уялдаа холбоонд):\n"
             + json.dumps(context, ensure_ascii=False)
+            + "\n\nДараагийн мөрүүд (зөвхөн уялдаанд, орчуулахгүй):\n"
+            + json.dumps(ahead, ensure_ascii=False)
             + "\n\nЭдгээр мөрийг орчуул. Хариу нь яг ийм бүтэцтэй JSON массив байна:\n"
             + '[{"i": 0, "speaker": "Ли Мин", "gender": "m", "age": "adult", "emotion": "neutral", "mn": "..."}]\n\n'
             + json.dumps(items, ensure_ascii=False)
@@ -553,15 +624,62 @@ def translate(work, segs, engine="claude", model=None, pros=None):
 
 
 # ---------------------------------------------------------------- 4. хоолой оноох
-def assign_voices(work, segs, tr):
+def voice_gender(vcode):
+    v = VOICES.get(vcode)
+    if not v:
+        return None
+    if vcode.startswith("C"):
+        return "c"
+    if v[0] == BATAA:
+        return "m"
+    if v[0] == YESUI:
+        return "f"
+    return None          # ElevenLabs гэх мэт — мэдэхгүй
+
+
+def line_voice(vcode, p):
+    """Мөрийн эх дуу дүрийн хоолойны хүйстэй илт зөрвөл (буруу дүрд оноогдсон мөр) тохирох хоолой сонгоно."""
+    if not isinstance(p, dict) or p.get("nf0", 0) < 8 or not p.get("f0"):
+        return vcode
+    vg = voice_gender(vcode)
+    f0 = p["f0"]
+    if vg == "f" and f0 < 140:
+        return "M1"
+    if vg == "m" and f0 > 205:
+        return "F1"
+    return vcode
+
+
+def assign_voices(work, segs, tr, pros=None):
+    pros = pros or {}
     p = work / "characters.json"
     stats = {}
+    votes = {}
     for s in segs:
         t = tr.get(str(s["i"]))
         if not t:
             continue
         c = stats.setdefault(t["speaker"], {"gender": t["gender"], "age": t["age"], "lines": 0})
         c["lines"] += 1
+        g = (pros.get(str(s["i"])) or {}).get("g") if isinstance(pros.get(str(s["i"])), dict) else None
+        if g:
+            votes.setdefault(t["speaker"], []).append(g)
+    # Эх дууны өндрөөр хүйсийг засна (текстээс таамагласнаас илүү найдвартай)
+    fixed = 0
+    for name, vs in votes.items():
+        if len(vs) < 3:
+            continue
+        for g in ("m", "f", "c"):
+            if vs.count(g) / len(vs) >= 0.7:
+                c = stats[name]
+                if g == "c":
+                    if c["age"] != "child":
+                        c["age"] = "child"; fixed += 1
+                elif c["gender"] != g:
+                    c["gender"] = g; fixed += 1
+                c["gender_src"] = "audio"
+    if fixed:
+        log(f"      Эх дууны өндрөөр {fixed} дүрийн хүйс/насыг засав.")
     old = load_json(p) if p.exists() else {}
     chars = {}
     used = {}
@@ -569,7 +687,11 @@ def assign_voices(work, segs, tr):
     for name, c in stats.items():
         v = old.get(name, {}).get("voice")
         if v in VOICES:
-            chars[name] = dict(c, voice=v)
+            vg = voice_gender(v)
+            if c.get("gender_src") == "audio" and vg in ("m", "f") and vg != c["gender"] \
+                    and not old.get(name, {}).get("manual"):
+                continue                          # хүйс нь буруу байсан автомат хоолой — дахин ононо
+            chars[name] = dict(c, voice=v, **({"manual": True} if old.get(name, {}).get("manual") else {}))
             used[v] = used.get(v, 0) + 1
     for name, c in sorted(stats.items(), key=lambda kv: -kv[1]["lines"]):
         if name in chars:
@@ -705,10 +827,10 @@ def make_tts(work, segs, tr, chars, pros=None):
         t = tr.get(str(s["i"]))
         if not t or not t["mn"]:
             continue
-        vcode = chars[t["speaker"]]["voice"]
+        p = pros.get(str(s["i"])) or {}
+        vcode = line_voice(chars[t["speaker"]]["voice"], p)
         voice, pitch, rate, _ = VOICES.get(vcode, VOICES["M1"])
         emo = t.get("emotion", "neutral")
-        p = pros.get(str(s["i"])) or {}
         if voice.startswith("eleven:"):
             path = tts_path(work, s["i"], t["mn"], vcode, emo)
             if not path.exists():
@@ -763,16 +885,22 @@ def make_tts(work, segs, tr, chars, pros=None):
 
 
 # ---------------------------------------------------------------- 6. ярианы зам
+TRIM = ("silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.02,"
+        "areverse,silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,areverse")
+
+
 def decode(path, tempo=1.0):
     cmd = ["ffmpeg", "-v", "error", "-i", str(path)]
+    flt = TRIM                                     # TTS-ийн эхэн/төгсгөлийн чимээгүйг тайрна
     if tempo > 1.001:
-        cmd += ["-filter:a", f"atempo={tempo:.3f}"]
+        flt += f",atempo={tempo:.3f}"
+    cmd += ["-filter:a", flt]
     cmd += ["-f", "s16le", "-ac", "1", "-ar", str(VOICE_SR), "-"]
     return np.frombuffer(run(cmd).stdout, dtype=np.int16)
 
 
 def tts_file_for(work, s, t, chars, pros, rel_st):
-    vcode = chars[t["speaker"]]["voice"]
+    vcode = line_voice(chars[t["speaker"]]["voice"], pros.get(str(s["i"])) or {})
     emo = t.get("emotion", "neutral")
     if VOICES.get(vcode, VOICES["M1"])[0].startswith("eleven:"):
         return tts_path(work, s["i"], t["mn"], vcode, emo)
@@ -800,7 +928,15 @@ def build_voice_track(work, segs, tr, chars, total_sec, pros=None):
         if not f.exists():
             continue
         nxt = starts[k + 1] if k + 1 < len(segs) else total_sec
-        jobs.append((s, f, max(0.3, max(nxt, s["end"]) - s["start"] - 0.05)))
+        pr = pros.get(str(s["i"])) if isinstance(pros.get(str(s["i"])), dict) else {}
+        on, off = pr.get("on"), pr.get("off")
+        st = s["start"] + (max(-0.3, min(1.2, on)) if on is not None else 0.0)    # жүжигчин ам нээх мөч
+        if off is not None and on is not None and off > on + 0.3:
+            end = s["start"] + off + 0.2                                       # ам хаах мөч (+бага зэрэг)
+        else:
+            end = s["end"]
+        end = min(max(end, st + 0.4), max(nxt, s["end"]) - 0.05)
+        jobs.append((dict(s, start=st), f, max(0.3, end - st)))
 
     def load(job):
         s, f, slot = job
@@ -826,9 +962,9 @@ def build_voice_track(work, segs, tr, chars, total_sec, pros=None):
         if rd is not None:            # эх жүжигчний чангыг дуурайх
             g = 10 ** (max(-9.0, min(5.0, rd * 0.6)) / 20)
             a = np.clip(a.astype(np.float32) * g, -32768, 32767).astype(np.int16)
-        # Үгийг ТАСЛАХГҮЙ: өмнөх мөр урт байвал энэ мөрийг бага зэрэг (≤1.2с) хойшлуулна
+        # Үгийг ТАСЛАХГҮЙ: өмнөх мөр урт байвал энэ мөрийг бага зэрэг (≤0.6с) хойшлуулна
         at = s["start"]
-        if cursor > at and cursor - at <= 1.2:
+        if cursor > at and cursor - at <= 0.6:
             at = cursor
         if len(a) / VOICE_SR > slot + 0.3:
             long_n += 1
@@ -952,7 +1088,7 @@ def main():
     tr = translate(work, segs, a.engine, a.model, pros)
 
     log("• 4/7 Дүрүүдэд хоолой оноож байна...")
-    chars = assign_voices(work, segs, tr)
+    chars = assign_voices(work, segs, tr, pros)
     for name, c in list(chars.items())[:15]:
         log(f"      {name:<16} {c['lines']:>4} мөр  ->  {c['voice']}  ({VOICES[c['voice']][3]})")
     if len(chars) > 15:
