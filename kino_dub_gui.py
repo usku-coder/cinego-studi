@@ -80,7 +80,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "3.3"
+VERSION = "3.4"
 SIDE = "#101217"
 
 
@@ -1617,6 +1617,41 @@ class App(ctk.CTk):
         if show:
             self.open_phone()
 
+    FW_RULE = "CineGoStudi"
+
+    def _fw_ok(self):
+        try:
+            r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", f"name={self.FW_RULE}"],
+                               capture_output=True, creationflags=0x08000000)
+            return r.returncode == 0
+        except Exception:
+            return True
+
+    def _fw_ensure(self):
+        """Windows Firewall-д 8765–8775 портыг нээх (нэг удаа, админ зөвшөөрөл асууна)."""
+        if not WIN or self._fw_ok():
+            return
+        if not messagebox.askyesno(
+                "Windows хамгаалалт",
+                "Утас компьютерт холбогдохын тулд Windows Firewall-д зөвшөөрөл нэмэх шаардлагатай.\n\n"
+                "«Тийм» дармагц Windows «Do you want to allow this app to make changes?» гэж асууна — "
+                "«Yes / Тийм» дарна уу.\n\nНэмэх үү?"):
+            return
+        args = (f"advfirewall firewall add rule name={self.FW_RULE} dir=in action=allow "
+                f"protocol=TCP localport=8765-8775 profile=any")
+        try:
+            subprocess.run(["powershell", "-NoProfile", "-Command",
+                            f"Start-Process -FilePath netsh -ArgumentList '{args}' -Verb RunAs -WindowStyle Hidden -Wait"],
+                           capture_output=True, creationflags=0x08000000, timeout=120)
+        except Exception:
+            pass
+        if self._fw_ok():
+            self.write("✓ Windows Firewall: утасны холболтыг зөвшөөрлөө\n")
+        else:
+            messagebox.showwarning("Windows хамгаалалт",
+                                   "Зөвшөөрөл нэмэгдсэнгүй. Утсаар нээгдэхгүй бол Windows Firewall-ийн "
+                                   "«Allow an app» хэсгээс Python-ийг Private, Public хоёуланд нь зөвшөөрнө үү.")
+
     def remote_off(self):
         if self.remote:
             self.remote.stop()
@@ -1637,9 +1672,11 @@ class App(ctk.CTk):
             self.remote_start(show=False)
             if self.remote is None:
                 return
+        self._fw_ensure()
         from inapp import InAppWindow
-        from remote import qr_image
-        url = self.remote.url()
+        from remote import qr_image, all_ips
+        ips = all_ips()
+        url = self.remote.url(ips[0])
         w = InAppWindow(self)
         w.title("Утаснаас удирдах")
         body = ctk.CTkFrame(w, fg_color="transparent")
@@ -1663,6 +1700,30 @@ class App(ctk.CTk):
                                 "Утас, компьютер нэг Wi-Fi-д байх ёстой. Энэ хаягийг бусдад бүү өг — "
                                 "хэрэв алдагдвал «Шинэ хаяг» дарна.",
                      font=font(12), text_color=TEXT_DIM, justify="center").pack(pady=12)
+        if len(ips) > 1:
+            ctk.CTkLabel(body, text="Нээгдэхгүй бол эдгээр хаягийг туршина уу:\n" +
+                         "\n".join(f"http://{ip}:{self.remote.port}" for ip in ips[1:]) +
+                         "\n(дээрх хаягийн «?t=...» хэсгийг араас нь нэмнэ)",
+                         font=font(12), text_color=TEXT_DIM, justify="center").pack(pady=(0, 8))
+        diag = ctk.CTkLabel(body, text="⏳ Шалгаж байна...", font=font(12), text_color=TEXT_DIM, justify="center")
+        diag.pack(pady=(0, 8))
+
+        def selftest():
+            import urllib.request
+            try:
+                urllib.request.urlopen(f"http://{ips[0]}:{self.remote.port}/manifest.json", timeout=4).read()
+                ok = True
+            except Exception:
+                ok = False
+            fw = self._fw_ok() if WIN else True
+            msg = ("✅ Сервер ажиллаж байна" if ok else "❌ Сервер хариу өгсөнгүй — программаа хаагаад дахин нээнэ үү") + \
+                  ("   ·   ✅ Windows Firewall зөвшөөрсөн" if fw else "   ·   ⚠ Windows Firewall хаалттай байж магадгүй")
+            msg += ("\nУтсаар нээгдэхгүй бол: утас, компьютер НЭГ Wi-Fi-д байгаа эсэх (зочны/Guest Wi-Fi биш), "
+                    "утасны VPN унтраалттай эсэхийг шалгана уу.\nChrome «Аюулгүй холболт биш» гэвэл "
+                    "«Дэлгэрэнгүй / Continue to site» дарна.")
+            self.after(0, lambda: diag.winfo_exists() and diag.configure(
+                text=msg, text_color=GOOD if ok and fw else "#E8B04A"))
+        threading.Thread(target=selftest, daemon=True).start()
         row = ctk.CTkFrame(body, fg_color="transparent"); row.pack(pady=4)
 
         def new_link():

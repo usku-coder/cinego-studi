@@ -35,6 +35,19 @@ def local_ip():
             return "127.0.0.1"
 
 
+def all_ips():
+    """Компьютерийн бүх IPv4 хаяг (үндсэн нь эхэнд)."""
+    out = [local_ip()]
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip not in out and not ip.startswith(("127.", "169.254.")):
+                out.append(ip)
+    except Exception:
+        pass
+    return [ip for ip in out if not ip.startswith("127.")] or out
+
+
 class Remote:
     """GUI-тэй холбоо: app нь `call` хүсэлтийг өөрийн q-аар үндсэн урсгалд гүйцэтгэнэ."""
 
@@ -90,8 +103,8 @@ class Remote:
                 pass
             self.srv = None
 
-    def url(self):
-        return f"http://{local_ip()}:{self.port}/?t={self.token}"
+    def url(self, ip=None):
+        return f"http://{ip or local_ip()}:{self.port}/?t={self.token}"
 
     def _handler(self):
         R = self
