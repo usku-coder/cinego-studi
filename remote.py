@@ -255,6 +255,8 @@ class Tunnel:
         self.want = False
         self.url = None
         self.status = ""
+        self.check = ""
+        self.lasterr = ""
 
     def _download(self):
         import shutil, urllib.request
@@ -306,20 +308,29 @@ class Tunnel:
             self.status = "⏳ Интернет холбоос үүсгэж байна..."
             try:
                 self.proc = subprocess.Popen(
-                    [str(self.exe), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{self.port}"],
+                    [str(self.exe), "tunnel", "--no-autoupdate", "--protocol", "http2", "--edge-ip-version", "4",
+                     "--url", f"http://127.0.0.1:{self.port}"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
                     creationflags=0x08000000 if self.win else 0)
             except Exception as e:
                 self.status = f"❌ Эхлүүлж чадсангүй: {e}"
                 self.want = False
                 break
+            pending = None
             for ln in self.proc.stderr:
                 m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", ln)
-                if m and m.group(0) != self.url:
-                    self.url = m.group(0)
+                if m:
+                    pending = m.group(0)
+                    self.status = "⏳ Cloudflare-тай холбогдож байна..."
+                if " ERR " in ln or "error=" in ln:
+                    self.lasterr = ln.strip()[-160:]
+                if pending and "Registered tunnel connection" in ln and pending != self.url:
+                    self.url = pending
+                    self.check = "⏳ Интернетээр нээгдэж буйг шалгаж байна..."
                     self.status = "✅ Интернетээр нээлттэй"
                     fails = 0
                     self.on_url(self.url)
+                    threading.Thread(target=self._verify, args=(self.url,), daemon=True).start()
             self.proc.wait()
             if self.url:
                 self.url = None
@@ -329,6 +340,34 @@ class Tunnel:
             fails += 1
             self.status = "⚠ Холбоо тасарлаа — дахин холбогдож байна..."
             time.sleep(min(60, 5 * fails))
+
+    def _verify(self, url):
+        """Нийтийн хаягаар өөрийгөө нээж шалгана (DNS шинэ хаягийг түгээх хүртэл хэдэн секунд болдог)."""
+        import urllib.request
+        for i in range(12):
+            if url != self.url:
+                return
+            try:
+                urllib.request.urlopen(url + "/manifest.json", timeout=8).read()
+                self.check = "✅ Интернетээс шалгахад нээгдэж байна"
+                self.on_url(url)
+                return
+            except Exception as e:
+                self.check = f"⏳ Шалгаж байна... ({i + 1}/12)"
+                err = str(e)
+            time.sleep(5)
+        self.check = ("⚠ Компьютер өөрөө энэ хаягийг нээж чадсангүй. Таны интернет Cloudflare-ийг хааж "
+                      "байж магадгүй — «Дахин үүсгэх» дарж үзнэ үү." + (f"\n({err[:120]})" if err else ""))
+        self.on_url(url)
+
+    def restart(self):
+        p = self.proc
+        self.url = None
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
 
     def stop(self):
         self.want = False

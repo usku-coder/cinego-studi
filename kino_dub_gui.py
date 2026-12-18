@@ -80,7 +80,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "3.5"
+VERSION = "3.6"
 SIDE = "#101217"
 
 
@@ -1667,8 +1667,9 @@ class App(ctk.CTk):
         self._remember("tunnel_on", True)
 
     def _tunnel_url(self, u):
+        new = u != self.tunnel_url
         self.tunnel_url = u
-        if u:
+        if u and new:
             self.write(f"🌍 Гадуур нээх хаяг: {u}/?t={self.remote.token}\n")
         if getattr(self, "_phone_refresh", None):
             self._phone_refresh()
@@ -1774,14 +1775,26 @@ class App(ctk.CTk):
                 t = getattr(self, "tunnel", None)
                 if self.tunnel_url:
                     qr(body, f"{self.tunnel_url}/?t={self.remote.token}")
+                    ck = t.check if t else ""
+                    ctk.CTkLabel(body, text=ck, font=font(13, "bold"),
+                                 text_color=GOOD if ck.startswith("✅") else "#E8B04A", justify="center",
+                                 wraplength=700).pack(pady=(4, 0))
+                    ctk.CTkLabel(body, text="Утсан дээр «This site can't be reached» гарвал 30 секунд хүлээгээд дахин ачаална "
+                                            "(шинэ хаяг интернетэд тархахад хугацаа ордог).",
+                                 font=font(12), text_color=TEXT_DIM).pack(pady=(2, 0))
                     ctk.CTkLabel(body, text="✅ Интернетээр нээлттэй — гадуур мобайл датагаар ч ажиллана.\n"
                                             "⚠ Энэ хаяг программ (эсвэл компьютер) дахин асах бүрт ӨӨРЧЛӨГДӨНӨ — "
                                             "гарахаасаа өмнө шинэ QR-ыг уншуулаарай.\n"
                                             "Компьютер асаалттай, программ нээлттэй байх ёстой (программ компьютерийг унтуулахгүй).",
                                  font=font(12), text_color=GOOD, justify="center").pack(pady=(6, 8))
-                    ctk.CTkButton(body, text="⏹ Гадуурх холболтыг унтраах", width=240, height=34, fg_color=CARD2,
+                    r2 = ctk.CTkFrame(body, fg_color="transparent"); r2.pack()
+                    ctk.CTkButton(r2, text="🔁 Дахин үүсгэх", width=170, height=34, fg_color=CARD2,
                                   hover_color="#323745", font=font(12),
-                                  command=lambda: (self.tunnel_stop(), render())).pack()
+                                  command=lambda: (t.restart(), setattr(self, "tunnel_url", None), render())
+                                  ).pack(side="left", padx=6)
+                    ctk.CTkButton(r2, text="⏹ Гадуурх холболтыг унтраах", width=240, height=34, fg_color=CARD2,
+                                  hover_color="#323745", font=font(12),
+                                  command=lambda: (self.tunnel_stop(), render())).pack(side="left", padx=6)
                 elif t and t.want:
                     ctk.CTkLabel(body, text="🌍", font=font(60)).pack(pady=(40, 6))
                     st = ctk.CTkLabel(body, text=t.status or "⏳ Эхэлж байна...", font=font(15, "bold"))
@@ -1791,7 +1804,8 @@ class App(ctk.CTk):
 
                     def tick():
                         if st.winfo_exists() and not self.tunnel_url and t.want:
-                            st.configure(text=t.status or "⏳ Эхэлж байна...")
+                            st.configure(text=(t.status or "⏳ Эхэлж байна...") +
+                                         (f"\n{t.lasterr}" if getattr(t, "lasterr", "") else ""))
                             self.after(700, tick)
                         elif st.winfo_exists() and not t.want:
                             render()
