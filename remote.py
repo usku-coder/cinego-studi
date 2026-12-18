@@ -240,6 +240,119 @@ class Remote:
         return H
 
 
+class Tunnel:
+    """🌍 Гадуур: Cloudflare-ийн үнэгүй «quick tunnel» — https://xxxx.trycloudflare.com холбоос.
+    Бүртгэл, утсан дээр суулгах зүйл хэрэггүй. Хаяг нь программ дахин асах бүрт өөрчлөгдөнө."""
+    URLS = {"win32": "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe",
+            "linux": "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"}
+
+    def __init__(self, port, here, log, on_url):
+        import sys
+        self.port, self.here, self.log, self.on_url = port, Path(here), log, on_url
+        self.win = sys.platform == "win32"
+        self.exe = self.here / ("cloudflared.exe" if self.win else "cloudflared")
+        self.proc = None
+        self.want = False
+        self.url = None
+        self.status = ""
+
+    def _download(self):
+        import shutil, urllib.request
+        if self.exe.exists() and self.exe.stat().st_size > 1_000_000:
+            return True
+        sysw = shutil.which("cloudflared")
+        if sysw:
+            self.exe = Path(sysw)
+            return True
+        self.status = "⏳ Cloudflare хэрэгсэл татаж байна (~60 MB, нэг удаа)..."
+        self.log(self.status + "\n")
+        tmp = self.exe.with_suffix(".part")
+        try:
+            with urllib.request.urlopen(self.URLS["win32" if self.win else "linux"], timeout=60) as r, open(tmp, "wb") as f:
+                total = int(r.headers.get("Content-Length") or 0)
+                got, last = 0, 0
+                while True:
+                    b = r.read(1 << 20)
+                    if not b:
+                        break
+                    f.write(b)
+                    got += len(b)
+                    if total and got * 100 // total >= last + 10:
+                        last = got * 100 // total
+                        self.status = f"⏳ Cloudflare хэрэгсэл татаж байна... {last}%"
+            os.replace(tmp, self.exe)
+            if not self.win:
+                os.chmod(self.exe, 0o755)
+            return True
+        except Exception as e:
+            self.status = f"❌ Татаж чадсангүй: {e}"
+            self.log(self.status + "\n")
+            return False
+
+    def start(self):
+        if self.want:
+            return
+        self.want = True
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        import re, subprocess
+        if not self._download():
+            self.want = False
+            self.on_url(None)
+            return
+        fails = 0
+        while self.want:
+            self.status = "⏳ Интернет холбоос үүсгэж байна..."
+            try:
+                self.proc = subprocess.Popen(
+                    [str(self.exe), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{self.port}"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                    creationflags=0x08000000 if self.win else 0)
+            except Exception as e:
+                self.status = f"❌ Эхлүүлж чадсангүй: {e}"
+                self.want = False
+                break
+            for ln in self.proc.stderr:
+                m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", ln)
+                if m and m.group(0) != self.url:
+                    self.url = m.group(0)
+                    self.status = "✅ Интернетээр нээлттэй"
+                    fails = 0
+                    self.on_url(self.url)
+            self.proc.wait()
+            if self.url:
+                self.url = None
+                self.on_url(None)
+            if not self.want:
+                break
+            fails += 1
+            self.status = "⚠ Холбоо тасарлаа — дахин холбогдож байна..."
+            time.sleep(min(60, 5 * fails))
+
+    def stop(self):
+        self.want = False
+        p, self.proc = self.proc, None
+        if p and p.poll() is None:
+            try:
+                p.terminate()
+            except Exception:
+                pass
+        self.url = None
+        self.status = ""
+
+
+def keep_awake(on):
+    """Windows: программ асаалттай үед компьютерийг унтуулахгүй (дэлгэц унтарч болно)."""
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+        return True
+    except Exception:
+        return False
+
+
 def qr_image(text, box=8):
     """QR зураг (PIL). qrcode сан байхгүй бол None."""
     try:

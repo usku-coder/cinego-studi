@@ -13,3 +13,6 @@ dist/
 telegram.json
 telegram.session
 telegram.session-journal
+cloudflared.exe
+cloudflared
+cloudflared.part

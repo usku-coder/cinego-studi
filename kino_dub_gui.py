@@ -80,7 +80,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "3.4"
+VERSION = "3.5"
 SIDE = "#101217"
 
 
@@ -1613,6 +1613,12 @@ class App(ctk.CTk):
             self._remember("remote_on", True)
             self.phone_btn.configure(text="📱  Утас: асаалттай", text_color=GOOD)
             self.write(f"📱 Утаснаас удирдах асаалттай: {self.remote.url()}\n")
+            from remote import keep_awake
+            keep_awake(True)
+            self.tunnel = None
+            self.tunnel_url = None
+            if self.cfg.get("tunnel_on"):
+                self.tunnel_start()
             self._remote_sync()
         if show:
             self.open_phone()
@@ -1652,7 +1658,33 @@ class App(ctk.CTk):
                                    "Зөвшөөрөл нэмэгдсэнгүй. Утсаар нээгдэхгүй бол Windows Firewall-ийн "
                                    "«Allow an app» хэсгээс Python-ийг Private, Public хоёуланд нь зөвшөөрнө үү.")
 
+    def tunnel_start(self):
+        from remote import Tunnel
+        if getattr(self, "tunnel", None) is None:
+            self.tunnel = Tunnel(self.remote.port, HERE, lambda t: self.q.put(("line", t.rstrip())),
+                                 lambda u: self.q.put(("call", (self._tunnel_url, (u,), {}, threading.Event()))))
+        self.tunnel.start()
+        self._remember("tunnel_on", True)
+
+    def _tunnel_url(self, u):
+        self.tunnel_url = u
+        if u:
+            self.write(f"🌍 Гадуур нээх хаяг: {u}/?t={self.remote.token}\n")
+        if getattr(self, "_phone_refresh", None):
+            self._phone_refresh()
+
+    def tunnel_stop(self):
+        if getattr(self, "tunnel", None):
+            self.tunnel.stop()
+        self.tunnel_url = None
+        self._remember("tunnel_on", False)
+
     def remote_off(self):
+        if getattr(self, "tunnel", None):
+            self.tunnel.stop()
+            self.tunnel = None
+        from remote import keep_awake
+        keep_awake(False)
         if self.remote:
             self.remote.stop()
             self.remote = None
@@ -1675,69 +1707,130 @@ class App(ctk.CTk):
         self._fw_ensure()
         from inapp import InAppWindow
         from remote import qr_image, all_ips
-        ips = all_ips()
-        url = self.remote.url(ips[0])
-        w = InAppWindow(self)
-        w.title("Утаснаас удирдах")
-        body = ctk.CTkFrame(w, fg_color="transparent")
-        body.pack(expand=True)
-        img = qr_image(url)
-        if img is None and not FROZEN:
+        if qr_image("x") is None and not FROZEN:
             subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "qrcode"],
                            capture_output=True, **({"creationflags": 0x08000000} if WIN else {}))
             import importlib; importlib.invalidate_caches()
+        ips = all_ips()
+        w = InAppWindow(self)
+        w.title("Утаснаас удирдах")
+        mode = ctk.CTkSegmentedButton(w, values=["🏠  Гэрийн Wi-Fi", "🌍  Гадуур (интернетээр)"], font=font(13, "bold"),
+                                      height=38, selected_color=ACCENT, selected_hover_color=ACCENT_HOVER,
+                                      unselected_color=CARD2, fg_color=CARD2)
+        mode.pack(pady=(18, 0))
+        mode.set("🌍  Гадуур (интернетээр)" if self.cfg.get("phone_mode") == "out" else "🏠  Гэрийн Wi-Fi")
+        holder = ctk.CTkFrame(w, fg_color="transparent")
+        holder.pack(expand=True, fill="both")
+        state = {"img": None}
+
+        def qr(parent, url):
             img = qr_image(url)
-        if img is not None:
-            ci = ctk.CTkImage(img, size=(300, 300))
-            ctk.CTkLabel(body, image=ci, text="").pack(pady=(10, 14))
-        ctk.CTkLabel(body, text="Утасныхаа камераар QR кодыг уншуулна уу", font=font(18, "bold")).pack()
-        ctk.CTkLabel(body, text="эсвэл утасныхаа хөтөч дээр энэ хаягийг бичнэ:", font=font(12),
-                     text_color=TEXT_DIM).pack(pady=(6, 2))
-        e = ctk.CTkEntry(body, width=460, height=36, font=font(14), justify="center")
-        e.insert(0, url); e.configure(state="readonly"); e.pack()
-        ctk.CTkLabel(body, text="Нээгдсэний дараа: Android — ⋮ цэс → «Нүүр дэлгэцэд нэмэх»;  "
-                                "iPhone — Хуваалцах → «Add to Home Screen».\nТэгвэл утсан дээр апп шиг дүрстэй болно.\n\n"
-                                "Утас, компьютер нэг Wi-Fi-д байх ёстой. Энэ хаягийг бусдад бүү өг — "
-                                "хэрэв алдагдвал «Шинэ хаяг» дарна.",
-                     font=font(12), text_color=TEXT_DIM, justify="center").pack(pady=12)
-        if len(ips) > 1:
-            ctk.CTkLabel(body, text="Нээгдэхгүй бол эдгээр хаягийг туршина уу:\n" +
-                         "\n".join(f"http://{ip}:{self.remote.port}" for ip in ips[1:]) +
-                         "\n(дээрх хаягийн «?t=...» хэсгийг араас нь нэмнэ)",
-                         font=font(12), text_color=TEXT_DIM, justify="center").pack(pady=(0, 8))
-        diag = ctk.CTkLabel(body, text="⏳ Шалгаж байна...", font=font(12), text_color=TEXT_DIM, justify="center")
-        diag.pack(pady=(0, 8))
+            if img is not None:
+                state["img"] = ctk.CTkImage(img, size=(270, 270))
+                ctk.CTkLabel(parent, image=state["img"], text="").pack(pady=(14, 10))
+            ctk.CTkLabel(parent, text="Утасныхаа камераар QR кодыг уншуулна уу", font=font(18, "bold")).pack()
+            ctk.CTkLabel(parent, text="эсвэл утасныхаа хөтөч дээр энэ хаягийг бичнэ:", font=font(12),
+                         text_color=TEXT_DIM).pack(pady=(6, 2))
+            e = ctk.CTkEntry(parent, width=560, height=36, font=font(13), justify="center")
+            e.insert(0, url); e.configure(state="readonly"); e.pack()
+            ctk.CTkLabel(parent, text="Нээгдсэний дараа: Android — ⋮ цэс → «Нүүр дэлгэцэд нэмэх»;  "
+                                      "iPhone — Хуваалцах → «Add to Home Screen».",
+                         font=font(12), text_color=TEXT_DIM).pack(pady=(10, 4))
 
-        def selftest():
-            import urllib.request
-            try:
-                urllib.request.urlopen(f"http://{ips[0]}:{self.remote.port}/manifest.json", timeout=4).read()
-                ok = True
-            except Exception:
-                ok = False
-            fw = self._fw_ok() if WIN else True
-            msg = ("✅ Сервер ажиллаж байна" if ok else "❌ Сервер хариу өгсөнгүй — программаа хаагаад дахин нээнэ үү") + \
-                  ("   ·   ✅ Windows Firewall зөвшөөрсөн" if fw else "   ·   ⚠ Windows Firewall хаалттай байж магадгүй")
-            msg += ("\nУтсаар нээгдэхгүй бол: утас, компьютер НЭГ Wi-Fi-д байгаа эсэх (зочны/Guest Wi-Fi биш), "
-                    "утасны VPN унтраалттай эсэхийг шалгана уу.\nChrome «Аюулгүй холболт биш» гэвэл "
-                    "«Дэлгэрэнгүй / Continue to site» дарна.")
-            self.after(0, lambda: diag.winfo_exists() and diag.configure(
-                text=msg, text_color=GOOD if ok and fw else "#E8B04A"))
-        threading.Thread(target=selftest, daemon=True).start()
-        row = ctk.CTkFrame(body, fg_color="transparent"); row.pack(pady=4)
+        def render(*_):
+            for c in holder.winfo_children():
+                c.destroy()
+            body = ctk.CTkFrame(holder, fg_color="transparent")
+            body.pack(expand=True)
+            out = mode.get().startswith("🌍")
+            self._remember("phone_mode", "out" if out else "home")
+            if not out:
+                qr(body, self.remote.url(ips[0]))
+                if len(ips) > 1:
+                    ctk.CTkLabel(body, text="Нээгдэхгүй бол эдгээр хаягийг туршина уу:  " +
+                                 "   ".join(f"http://{ip}:{self.remote.port}" for ip in ips[1:]) +
+                                 "  (араас нь «/?t=...» хэсгийг нэмнэ)",
+                                 font=font(12), text_color=TEXT_DIM).pack(pady=(0, 6))
+                diag = ctk.CTkLabel(body, text="⏳ Шалгаж байна...", font=font(12), text_color=TEXT_DIM,
+                                    justify="center")
+                diag.pack(pady=(4, 8))
 
-        def new_link():
-            import secrets
-            self.remote.token = secrets.token_urlsafe(12)
-            self._remember("remote_token", self.remote.token)
-            w.destroy(); self.open_phone()
+                def selftest():
+                    import urllib.request
+                    try:
+                        urllib.request.urlopen(f"http://{ips[0]}:{self.remote.port}/manifest.json", timeout=4).read()
+                        ok = True
+                    except Exception:
+                        ok = False
+                    fw = self._fw_ok() if WIN else True
+                    msg = ("✅ Сервер ажиллаж байна" if ok else "❌ Сервер хариу өгсөнгүй — программаа дахин нээнэ үү") + \
+                          ("   ·   ✅ Windows Firewall зөвшөөрсөн" if fw else "   ·   ⚠ Windows Firewall хаалттай байж магадгүй")
+                    msg += ("\nУтас, компьютер НЭГ Wi-Fi-д байх ёстой (Guest Wi-Fi биш), утасны VPN унтраалттай байна.\n"
+                            "Chrome «Аюулгүй биш» гэвэл «Дэлгэрэнгүй → Continue to site» дарна.")
+                    self.after(0, lambda: diag.winfo_exists() and diag.configure(
+                        text=msg, text_color=GOOD if ok and fw else "#E8B04A"))
+                threading.Thread(target=selftest, daemon=True).start()
+            else:
+                t = getattr(self, "tunnel", None)
+                if self.tunnel_url:
+                    qr(body, f"{self.tunnel_url}/?t={self.remote.token}")
+                    ctk.CTkLabel(body, text="✅ Интернетээр нээлттэй — гадуур мобайл датагаар ч ажиллана.\n"
+                                            "⚠ Энэ хаяг программ (эсвэл компьютер) дахин асах бүрт ӨӨРЧЛӨГДӨНӨ — "
+                                            "гарахаасаа өмнө шинэ QR-ыг уншуулаарай.\n"
+                                            "Компьютер асаалттай, программ нээлттэй байх ёстой (программ компьютерийг унтуулахгүй).",
+                                 font=font(12), text_color=GOOD, justify="center").pack(pady=(6, 8))
+                    ctk.CTkButton(body, text="⏹ Гадуурх холболтыг унтраах", width=240, height=34, fg_color=CARD2,
+                                  hover_color="#323745", font=font(12),
+                                  command=lambda: (self.tunnel_stop(), render())).pack()
+                elif t and t.want:
+                    ctk.CTkLabel(body, text="🌍", font=font(60)).pack(pady=(40, 6))
+                    st = ctk.CTkLabel(body, text=t.status or "⏳ Эхэлж байна...", font=font(15, "bold"))
+                    st.pack()
+                    ctk.CTkLabel(body, text="Хэдэн секунд (анх удаа 1–2 минут) болно...", font=font(12),
+                                 text_color=TEXT_DIM).pack(pady=6)
 
-        def turn_off():
-            self.remote_off(); w.destroy()
-        ctk.CTkButton(row, text="🔄 Шинэ хаяг", width=150, height=36, fg_color=CARD2, hover_color="#323745",
-                      font=font(12), command=new_link).pack(side="left", padx=6)
-        ctk.CTkButton(row, text="⏻ Унтраах", width=150, height=36, fg_color="#3a2024", hover_color="#4a262b",
-                      text_color="#ff8a8d", font=font(12), command=turn_off).pack(side="left", padx=6)
+                    def tick():
+                        if st.winfo_exists() and not self.tunnel_url and t.want:
+                            st.configure(text=t.status or "⏳ Эхэлж байна...")
+                            self.after(700, tick)
+                        elif st.winfo_exists() and not t.want:
+                            render()
+                    tick()
+                else:
+                    if t and t.status.startswith("❌"):
+                        ctk.CTkLabel(body, text=t.status, font=font(12), text_color=BAD,
+                                     wraplength=600).pack(pady=(30, 0))
+                    ctk.CTkLabel(body, text="🌍", font=font(60)).pack(pady=(30, 6))
+                    ctk.CTkLabel(body, text="Гадуур явж байхдаа гэрийн компьютерээ удирдах", font=font(18, "bold")).pack()
+                    ctk.CTkLabel(body, text="Cloudflare-ийн үнэгүй, нууцлагдсан (https) холбоосоор утаснаас интернетээр "
+                                            "холбогдоно.\nУтсан дээр юу ч суулгахгүй. Хаяг нь нууц түлхүүртэй тул "
+                                            "өөр хүн нэвтэрч чадахгүй.\n\n"
+                                            "• Гарахаасаа өмнө: компьютер асаалттай, программ нээлттэй үлдээнэ\n"
+                                            "• Зөөврийн компьютер бол цэнэглэгчид залгаж, тагийг нь бүү хаа\n"
+                                            "• Утсаар кино үзвэл мобайл дата их зарцуулна",
+                                 font=font(13), text_color=TEXT_DIM, justify="left").pack(pady=12)
+                    ctk.CTkButton(body, text="🌍  Гадуур холболтыг асаах", width=280, height=44, fg_color=ACCENT,
+                                  hover_color=ACCENT_HOVER, font=font(14, "bold"),
+                                  command=lambda: (self.tunnel_start(), render())).pack(pady=8)
+            row = ctk.CTkFrame(body, fg_color="transparent"); row.pack(pady=10)
+
+            def new_link():
+                import secrets
+                self.remote.token = secrets.token_urlsafe(12)
+                self._remember("remote_token", self.remote.token)
+                render()
+
+            def turn_off():
+                self._phone_refresh = None
+                self.remote_off(); w.destroy()
+            ctk.CTkButton(row, text="🔄 Шинэ түлхүүр", width=150, height=34, fg_color=CARD2, hover_color="#323745",
+                          font=font(12), command=new_link).pack(side="left", padx=6)
+            ctk.CTkButton(row, text="⏻ Бүгдийг унтраах", width=160, height=34, fg_color="#3a2024",
+                          hover_color="#4a262b", text_color="#ff8a8d", font=font(12),
+                          command=turn_off).pack(side="left", padx=6)
+        mode.configure(command=render)
+        self._phone_refresh = lambda: w.winfo_exists() and render()
+        render()
 
     def _remote_sync(self):
         if not self.remote:
@@ -1931,6 +2024,8 @@ class App(ctk.CTk):
         if self.proc and not messagebox.askyesno("Гарах", "Ажил явагдаж байна. Зогсоогоод гарах уу?"):
             return
         self.stop()
+        if getattr(self, "tunnel", None):
+            self.tunnel.stop()
         if self.remote:
             self.remote.stop()
         self.destroy()
