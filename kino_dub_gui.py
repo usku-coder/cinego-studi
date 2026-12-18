@@ -80,7 +80,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "3.2"
+VERSION = "3.3"
 SIDE = "#101217"
 
 
@@ -240,6 +240,10 @@ class App(ctk.CTk):
         ctk.CTkButton(side, text="📁  Хавтас нээх", anchor="w", height=36, corner_radius=10, font=font(12),
                       fg_color="transparent", hover_color="#22252E", text_color=TEXT_DIM,
                       command=self.open_folder).pack(side="bottom", fill="x", padx=12)
+        self.phone_btn = ctk.CTkButton(side, text="📱  Утаснаас удирдах", anchor="w", height=36, corner_radius=10,
+                                       font=font(12), fg_color="transparent", hover_color="#22252E",
+                                       text_color=TEXT_DIM, command=self.open_phone)
+        self.phone_btn.pack(side="bottom", fill="x", padx=12)
 
         # ================= үндсэн хэсэг
         main = ctk.CTkFrame(self, fg_color="transparent")
@@ -334,6 +338,9 @@ class App(ctk.CTk):
             pass
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self.pump)
+        self.remote = None
+        if self.cfg.get("remote_on"):
+            self.after(1500, lambda: self.remote_start(show=False))
         self.tabs.set(self.cfg.get("page", "Дубляж"))
         last = self.cfg.get("last_video", "")
         if last and Path(last).exists():
@@ -1141,6 +1148,8 @@ class App(ctk.CTk):
                      font=font(11), text_color=TEXT_DIM, justify="left", anchor="w").pack(fill="x", padx=18)
 
     def write(self, text):
+        if self.remote:
+            self.remote.add_log(text)
         self.log.configure(state="normal")
         self.log.insert("end", text)
         self.log.see("end")
@@ -1151,6 +1160,10 @@ class App(ctk.CTk):
         p = filedialog.askopenfilename(title="Кино сонгох", filetypes=[
             ("Видео", "*.mp4 *.mkv *.avi *.mov *.webm *.m4v *.ts"), ("Бүх файл", "*.*")])
         if p:
+            self._set_video(p)
+
+    def _set_video(self, p):
+        if True:
             self.video_var.set(p)
             v = Path(p)
             for cand in (v.with_suffix(".srt"), v.with_suffix(".en.srt"), v.with_suffix(".zh.srt")):
@@ -1504,6 +1517,13 @@ class App(ctk.CTk):
                 kind, val = self.q.get_nowait()
                 if kind == "line":
                     self.handle_line(val)
+                elif kind == "call":
+                    fn, a, box, ev = val
+                    try:
+                        box["r"] = fn(*a)
+                    except Exception as e:
+                        box["e"] = str(e)
+                    ev.set()
                 else:
                     self.finished(val)
         except queue.Empty:
@@ -1575,6 +1595,274 @@ class App(ctk.CTk):
                 self.proc.terminate()
             self.write("\nЗогсоолоо. Дахин «Эхлүүлэх» дарвал зогссон газраасаа үргэлжилнэ.\n")
 
+    # ---------- 📱 утаснаас удирдах
+    def remote_start(self, show=True):
+        import secrets
+        from remote import Remote
+        tok = self.cfg.get("remote_token") or secrets.token_urlsafe(12)
+        if self.remote is None:
+            try:
+                self.remote = Remote(self, tok)
+                self.remote.start()
+            except Exception as e:
+                self.remote = None
+                if show:
+                    messagebox.showerror("Утаснаас удирдах", f"Асааж чадсангүй:\n{e}")
+                return
+            self.cfg["remote_token"] = tok
+            self._remember("remote_on", True)
+            self.phone_btn.configure(text="📱  Утас: асаалттай", text_color=GOOD)
+            self.write(f"📱 Утаснаас удирдах асаалттай: {self.remote.url()}\n")
+            self._remote_sync()
+        if show:
+            self.open_phone()
+
+    def remote_off(self):
+        if self.remote:
+            self.remote.stop()
+            self.remote = None
+        self._remember("remote_on", False)
+        self.phone_btn.configure(text="📱  Утаснаас удирдах", text_color=TEXT_DIM)
+
+    def open_phone(self):
+        if self.remote is None:
+            if not messagebox.askyesno(
+                    "Утаснаас удирдах",
+                    "Утаснаасаа кино татах, дубляж хийх, явц харах, үр дүн үзэх, орчуулга засах боломжтой болно.\n\n"
+                    "• Утас, компьютер хоёр НЭГ Wi-Fi-д холбогдсон байх ёстой\n"
+                    "• Ажил компьютер дээр хийгдэнэ — компьютер асаалттай, программ нээлттэй байна\n"
+                    "• Windows «Allow access / Зөвшөөрөх» гэж асуувал «Private networks»-ийг сонгоод зөвшөөрнө\n\n"
+                    "Асаах уу?"):
+                return
+            self.remote_start(show=False)
+            if self.remote is None:
+                return
+        from inapp import InAppWindow
+        from remote import qr_image
+        url = self.remote.url()
+        w = InAppWindow(self)
+        w.title("Утаснаас удирдах")
+        body = ctk.CTkFrame(w, fg_color="transparent")
+        body.pack(expand=True)
+        img = qr_image(url)
+        if img is None and not FROZEN:
+            subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "qrcode"],
+                           capture_output=True, **({"creationflags": 0x08000000} if WIN else {}))
+            import importlib; importlib.invalidate_caches()
+            img = qr_image(url)
+        if img is not None:
+            ci = ctk.CTkImage(img, size=(300, 300))
+            ctk.CTkLabel(body, image=ci, text="").pack(pady=(10, 14))
+        ctk.CTkLabel(body, text="Утасныхаа камераар QR кодыг уншуулна уу", font=font(18, "bold")).pack()
+        ctk.CTkLabel(body, text="эсвэл утасныхаа хөтөч дээр энэ хаягийг бичнэ:", font=font(12),
+                     text_color=TEXT_DIM).pack(pady=(6, 2))
+        e = ctk.CTkEntry(body, width=460, height=36, font=font(14), justify="center")
+        e.insert(0, url); e.configure(state="readonly"); e.pack()
+        ctk.CTkLabel(body, text="Нээгдсэний дараа: Android — ⋮ цэс → «Нүүр дэлгэцэд нэмэх»;  "
+                                "iPhone — Хуваалцах → «Add to Home Screen».\nТэгвэл утсан дээр апп шиг дүрстэй болно.\n\n"
+                                "Утас, компьютер нэг Wi-Fi-д байх ёстой. Энэ хаягийг бусдад бүү өг — "
+                                "хэрэв алдагдвал «Шинэ хаяг» дарна.",
+                     font=font(12), text_color=TEXT_DIM, justify="center").pack(pady=12)
+        row = ctk.CTkFrame(body, fg_color="transparent"); row.pack(pady=4)
+
+        def new_link():
+            import secrets
+            self.remote.token = secrets.token_urlsafe(12)
+            self._remember("remote_token", self.remote.token)
+            w.destroy(); self.open_phone()
+
+        def turn_off():
+            self.remote_off(); w.destroy()
+        ctk.CTkButton(row, text="🔄 Шинэ хаяг", width=150, height=36, fg_color=CARD2, hover_color="#323745",
+                      font=font(12), command=new_link).pack(side="left", padx=6)
+        ctk.CTkButton(row, text="⏻ Унтраах", width=150, height=36, fg_color="#3a2024", hover_color="#4a262b",
+                      text_color="#ff8a8d", font=font(12), command=turn_off).pack(side="left", padx=6)
+
+    def _remote_sync(self):
+        if not self.remote:
+            return
+        try:
+            v = self.video_var.get().strip()
+            chips = []
+            if v and Path(v).exists() and self._dubbed(v):
+                chips.append("✓ Дубляжтай")
+            tc = self.step_lbl.cget("text_color")
+            tc = tc[-1] if isinstance(tc, (list, tuple)) else tc
+            st = {"running": bool(self.proc), "step": self.step_lbl.cget("text"),
+                  "step_color": {GOOD: "var(--good)", BAD: "var(--bad)"}.get(tc, ""),
+                  "pct": self.pct_lbl.cget("text"), "bar": float(self.bar.get()),
+                  "video_name": Path(v).name if v else "", "chips": chips}
+            self.remote.set_state(st, self.media_files())
+        except Exception as e:
+            print("remote sync:", e)
+        self.after(1500, self._remote_sync)
+
+    def _busy(self):
+        return {"ok": False, "error": "Өөр ажил явагдаж байна — дуусахыг хүлээнэ үү"} if self.proc else None
+
+    def remote_movies(self):
+        from remote import VIDEO_EXT
+        import time as _t
+        dirs = {Path(self.dl_dir.get().strip())} if self.dl_dir.get().strip() else set()
+        v = self.video_var.get().strip()
+        if v:
+            dirs.add(Path(v).parent)
+        items = []
+        for d in dirs:
+            if not d.is_dir():
+                continue
+            for f in d.iterdir():
+                n = f.name
+                if f.suffix.lower() in VIDEO_EXT and f.is_file() and not any(
+                        k in n for k in ("_MN", "_trailer", "_logo", ".part")):
+                    st = f.stat()
+                    items.append({"path": str(f), "name": n, "m": st.st_mtime, "dub": bool(self._dubbed(f)),
+                                  "info": f"{st.st_size / 1e9:.1f} GB" if st.st_size > 1e9 else f"{st.st_size / 1e6:.0f} MB",
+                                  "sel": str(f) == v})
+        items.sort(key=lambda x: -x["m"])
+        for x in items:
+            x["info"] += " · " + _t.strftime("%m/%d", _t.localtime(x.pop("m"))) + (" · 🎙 дубляжтай" if x["dub"] else "")
+        self._remote_movies = {x["path"] for x in items[:60]}
+        return {"ok": True, "items": items[:60]}
+
+    def remote_select(self, d):
+        p = d.get("path", "")
+        if p not in getattr(self, "_remote_movies", set()) or not Path(p).exists():
+            return {"ok": False, "error": "Файл олдсонгүй"}
+        self._set_video(p)
+        return {"ok": True, "msg": "✓ " + Path(p).name}
+
+    def remote_download(self, d):
+        b = self._busy()
+        if b:
+            return b
+        url = str(d.get("url", "")).strip()
+        if not url.startswith(("http://", "https://")):
+            return {"ok": False, "error": "Холбоос буруу"}
+        self.dl_url.set(url)
+        if d.get("quality") in ("1080p", "720p", "480p"):
+            self.dl_q.set(d["quality"])
+        self.tabs.set("Татах"); self.on_tab()
+        self.start()
+        return {"ok": True, "msg": "⬇ Татаж эхэллээ"}
+
+    def _need_video(self):
+        v = self.video_var.get().strip()
+        if not v or not Path(v).exists():
+            return {"ok": False, "error": "Эхлээд «Кино» цэснээс кино сонгоно уу"}
+
+    def remote_dub(self, d):
+        b = self._busy() or self._need_video()
+        if b:
+            return b
+        if not read_key(self.engine()):
+            return {"ok": False, "error": "Компьютер дээр API түлхүүр оруулаагүй байна"}
+        self.len_seg.set("Бүтэн кино" if d.get("full") else "Туршилт (10 мин)")
+        if d.get("lang") in ("Автомат", "Англи", "Хятад"):
+            self.lang_seg.set(d["lang"])
+        self.tabs.set("Дубляж"); self.on_tab()
+        self.start()
+        return {"ok": True, "msg": "▶ Дубляж эхэллээ"}
+
+    def remote_trailer(self, d):
+        b = self._busy() or self._need_video()
+        if b:
+            return b
+        if d.get("length") in ("30 сек", "60 сек", "90 сек", "2 мин"):
+            self.tr_len.set(d["length"])
+        a = {"Хэвтээ 16:9": "Хэвтээ 16:9", "Босоо 9:16": "Босоо 9:16 (Reels)", "1:1": "Дөрвөлжин 1:1"}.get(d.get("aspect"))
+        if a:
+            self.tr_aspect.set(a)
+        self.tabs.set("Трейлер"); self.on_tab()
+        self.start()
+        return {"ok": True, "msg": "✂ Трейлер хийж эхэллээ"}
+
+    def remote_poster(self, d):
+        b = self._busy() or self._need_video()
+        if b:
+            return b
+        t = str(d.get("title", "")).strip()
+        if not t:
+            return {"ok": False, "error": "Киноны нэрийг бичнэ үү"}
+        self.p_title.set(t)
+        self.p_method.set("Киноны кадраар (үнэгүй)")
+        self.tabs.set("Постер"); self.on_tab()
+        self.start()
+        return {"ok": True, "msg": "🖼 Постер хийж эхэллээ"}
+
+    def remote_stop(self, d=None):
+        if not self.proc:
+            return {"ok": False, "error": "Явагдаж буй ажил алга"}
+        self.stop()
+        return {"ok": True, "msg": "■ Зогсоолоо"}
+
+    def _remote_tr(self):
+        import json
+        w = self._workdir()
+        eng = self.engine()
+        if not w:
+            return None, None, None
+        return w, w / ("translated.json" if eng == "claude" else f"translated_{eng}.json"), eng
+
+    def remote_lines(self):
+        import json
+        if self._need_video():
+            return self._need_video()
+        w, trp, eng = self._remote_tr()
+        try:
+            segs = json.loads((w / "segments.json").read_text(encoding="utf-8"))
+            tr = json.loads(trp.read_text(encoding="utf-8"))
+        except Exception:
+            return {"ok": False, "error": "Энэ кинонд орчуулга хараахан хийгдээгүй байна "
+                                          "(эсвэл Хэмжээ: туршилт/бүтэн зөрж байна)"}
+        v = Path(self.video_var.get().strip())
+        test = self.len_seg.get().startswith("Туршилт")
+        tag = "" if eng == "claude" else f"_{eng}"
+        files = self.media_files()
+        self.remote.set_state(self.remote.state, files)
+        want = str(v.with_name(f"{v.stem}_MN{tag}{'_test' if test else ''}.mp4"))
+        vid = next((i for i, (_, p) in enumerate(files) if p == want), None)
+        if vid is None and not test:
+            vid = next((i for i, (_, p) in enumerate(files) if p == str(v)), None)
+        key = f"{want}:{Path(want).stat().st_mtime if Path(want).exists() else 0}"
+
+        def ts(t):
+            return f"{int(t // 3600)}:{int(t % 3600 // 60):02d}:{int(t % 60):02d}" if t >= 3600 else \
+                f"{int(t // 60)}:{int(t % 60):02d}"
+        lines = []
+        for sg in segs:
+            k = str(sg.get("i"))
+            t = tr.get(k, {})
+            lines.append({"i": k, "start": sg["start"], "end": sg["end"], "ts": ts(sg["start"]),
+                          "orig": sg.get("text", ""), "mn": t.get("mn", ""), "speaker": t.get("speaker", "")})
+        return {"ok": True, "lines": lines, "video": vid, "video_key": key}
+
+    def remote_save_line(self, d):
+        import json
+        if self._need_video():
+            return self._need_video()
+        w, trp, _ = self._remote_tr()
+        try:
+            tr = json.loads(trp.read_text(encoding="utf-8"))
+        except Exception:
+            return {"ok": False, "error": "Орчуулгын файл олдсонгүй"}
+        k = str(d.get("i"))
+        mn = " ".join(str(d.get("mn", "")).split())
+        tr.setdefault(k, {"gender": "m", "age": "adult"})["mn"] = mn
+        tmp = Path(str(trp) + ".tmp")
+        tmp.write_text(json.dumps(tr, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, trp)
+        return {"ok": True, "msg": "✓ Хадгаллаа"}
+
+    def remote_regen(self, d=None):
+        b = self._busy() or self._need_video()
+        if b:
+            return b
+        self.tabs.set("Дубляж"); self.on_tab()
+        self.write("📱 Утаснаас: засварласан мөрүүдийн дууг шинэчилж байна...\n")
+        self.start()
+        return {"ok": True, "msg": "🔊 Дууг шинэчилж эхэллээ"}
+
     def on_close(self):
         if getattr(self, "_player", None):
             try: self._player.close()
@@ -1582,6 +1870,8 @@ class App(ctk.CTk):
         if self.proc and not messagebox.askyesno("Гарах", "Ажил явагдаж байна. Зогсоогоод гарах уу?"):
             return
         self.stop()
+        if self.remote:
+            self.remote.stop()
         self.destroy()
 
 
