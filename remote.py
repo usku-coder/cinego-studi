@@ -168,6 +168,8 @@ class Remote:
                     return self._send(200, R.call(R.app.remote_movies))
                 if u.path == "/api/lines":
                     return self._send(200, R.call(R.app.remote_lines))
+                if u.path == "/api/forms":
+                    return self._send(200, R.call(R.app.remote_forms))
                 if u.path.startswith("/f/"):
                     return self._file(u.path[3:])
                 return self._send(404, {"ok": False})
@@ -185,7 +187,9 @@ class Remote:
                 fn = {"/api/select": R.app.remote_select, "/api/download": R.app.remote_download,
                       "/api/dub": R.app.remote_dub, "/api/trailer": R.app.remote_trailer,
                       "/api/poster": R.app.remote_poster, "/api/stop": R.app.remote_stop,
-                      "/api/line": R.app.remote_save_line, "/api/regen": R.app.remote_regen}.get(u.path)
+                      "/api/line": R.app.remote_save_line, "/api/regen": R.app.remote_regen,
+                      "/api/set": R.app.remote_set, "/api/run": R.app.remote_run, "/api/cut": R.app.remote_cut,
+                      "/api/voice": R.app.remote_set_voice}.get(u.path)
                 if not fn:
                     return self._send(404, {"ok": False})
                 return self._send(200, R.call(fn, data))
@@ -423,29 +427,40 @@ header .dot{width:14px;height:14px;border-radius:50%;background:var(--acc)} head
 header #conn{margin-left:auto;font-size:12px;color:var(--dim)}
 main{padding:12px 14px} .page{display:none} .page.on{display:block}
 .card{background:var(--card);border-radius:16px;padding:14px;margin-bottom:12px}
-h3{margin:0 0 10px;font-size:15px} .dim{color:var(--dim);font-size:13px}
+h3{margin:0 0 10px;font-size:15px} .dim{color:var(--dim);font-size:13px} .lbl{color:var(--dim);font-size:13px;margin-top:12px}
 button{font:inherit;border:0;border-radius:12px;padding:12px 14px;background:var(--card2);color:var(--txt);width:100%;margin-top:8px}
-button.acc{background:var(--acc);font-weight:600} button.good{background:var(--good);color:#06210f;font-weight:600} button.bad{background:#3a2024;color:#ff8a8d}
-button:disabled{opacity:.45}
+button.acc{background:var(--acc);font-weight:600} button.bad{background:#3a2024;color:#ff8a8d} button:disabled{opacity:.45}
+button.sm{width:auto;padding:8px 12px;font-size:13px;margin:6px 6px 0 0}
 input,textarea,select{font:inherit;width:100%;background:var(--card2);color:var(--txt);border:1px solid #303544;border-radius:12px;padding:11px 12px;margin-top:6px}
-textarea{resize:vertical;min-height:62px}
-.seg{display:flex;background:var(--card2);border-radius:12px;padding:3px;margin-top:6px;gap:3px}
-.seg span{flex:1;text-align:center;padding:9px 4px;border-radius:9px;font-size:13px;color:var(--dim)}
+textarea{resize:vertical;min-height:62px} input[type=range]{padding:0;border:0;background:none;accent-color:var(--acc);height:32px}
+.seg{display:flex;flex-wrap:wrap;background:var(--card2);border-radius:12px;padding:3px;margin-top:6px;gap:3px}
+.seg span{flex:1 1 auto;text-align:center;padding:9px 8px;border-radius:9px;font-size:13px;color:var(--dim)}
 .seg span.on{background:var(--acc);color:#fff;font-weight:600}
+.tog{display:flex;align-items:center;gap:12px;margin-top:12px;font-size:14px}
+.tog i{flex:none;width:46px;height:26px;border-radius:13px;background:#3a3f4d;position:relative;transition:.2s}
+.tog i:after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;background:#fff;transition:.2s}
+.tog.on i{background:var(--acc)} .tog.on i:after{left:23px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;margin-bottom:10px;scrollbar-width:none}
+.chips span{flex:none;padding:8px 14px;border-radius:20px;background:var(--card2);color:var(--dim);font-size:13px}
+.chips span.on{background:var(--acc);color:#fff;font-weight:600}
 .bar{height:8px;background:var(--card2);border-radius:6px;overflow:hidden;margin:10px 0 6px}.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .4s}
-#step{font-weight:600} #log{background:#0E0F13;border-radius:12px;padding:10px;font:12px/1.45 ui-monospace,Consolas,monospace;max-height:230px;overflow:auto;white-space:pre-wrap;color:#c9ced8;margin-top:8px}
+#step{font-weight:600} #log{background:#0E0F13;border-radius:12px;padding:10px;font:12px/1.45 ui-monospace,Consolas,monospace;max-height:260px;overflow:auto;white-space:pre-wrap;color:#c9ced8;margin-top:8px}
+#errbox{display:none;background:#3a2024;color:#ffb3b5;border-radius:12px;padding:10px;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;margin-top:10px;max-height:180px;overflow:auto}
 .movie{display:flex;gap:12px;align-items:center;padding:12px;border-radius:12px;background:var(--card2);margin-top:8px}
 .movie .ic{width:42px;height:42px;border-radius:10px;background:#323745;display:grid;place-items:center;font-size:20px;flex:none}
 .movie .nm{font-weight:600;word-break:break-word} .movie.sel{outline:2px solid var(--acc)}
 .chip{display:inline-block;font-size:11px;padding:2px 8px;border-radius:20px;background:#1d3b2b;color:var(--good);margin:4px 4px 0 0}
-video{width:100%;border-radius:12px;background:#000;max-height:46vh} img.res{width:100%;border-radius:12px;margin-top:8px}
+video{width:100%;border-radius:12px;background:#000;max-height:42vh} img.res{width:100%;border-radius:12px;margin-top:8px}
+.vsticky{position:sticky;top:52px;z-index:4;background:var(--card);padding-bottom:6px}
 .line{padding:10px;border-radius:12px;background:var(--card2);margin-top:8px}.line.now{outline:2px solid var(--acc)}
-.line .t{font-size:12px;color:var(--dim)} .line .o{font-size:13px;color:var(--dim);margin:3px 0}
-.line textarea{min-height:44px;margin-top:4px}.line.saved textarea{border-color:var(--good)}
+.line .t{font-size:12px;color:var(--dim);display:flex;gap:8px;align-items:center} .line .o{font-size:13px;color:var(--dim);margin:3px 0}
+.line select,.line .sp{width:auto;padding:5px 8px;margin:0;font-size:12px;border-radius:8px} .line .sp{width:110px}
+.line textarea{min-height:44px;margin-top:6px}.line.saved textarea{border-color:var(--good)}
+.char{display:flex;gap:8px;align-items:center;margin-top:8px}.char b{flex:1;font-size:14px}.char select{width:58%;margin:0}
 nav{position:fixed;left:0;right:0;bottom:0;background:#101217;display:flex;border-top:1px solid #22252E;padding-bottom:env(safe-area-inset-bottom);z-index:6}
 nav a{flex:1;text-align:center;padding:9px 0 8px;color:var(--dim);font-size:11px;text-decoration:none}
 nav a .e{display:block;font-size:21px;line-height:1.2} nav a.on{color:var(--acc)}
-.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#2b2f3a;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.3s;z-index:9;max-width:90%}
+.toast{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:#2b2f3a;padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;transition:.3s;z-index:9;max-width:90%;pointer-events:none}
 .toast.show{opacity:1} .warn{color:#E8B04A;font-size:12px;margin-top:8px}
 .row{display:flex;gap:8px}.row>*{flex:1}
 </style></head><body>
@@ -455,75 +470,115 @@ nav a .e{display:block;font-size:21px;line-height:1.2} nav a.on{color:var(--acc)
   <div class="card"><div class="dim">Сонгосон кино</div><div id="movie" style="font-weight:600;font-size:16px;margin-top:2px">—</div>
     <div id="chips"></div>
     <div class="bar"><i id="barv"></i></div><div id="step">Бэлэн</div><div class="dim" id="pct"></div>
-    <button class="bad" id="stopb" onclick="post('stop')" style="display:none">■ Зогсоох</button></div>
-  <div class="card"><h3>🎙 Монгол дубляж</h3>
-    <div class="dim">Хэмжээ</div><div class="seg" id="s-len"><span class="on">Туршилт 10 мин</span><span>Бүтэн кино</span></div>
-    <div class="dim" style="margin-top:8px">Киноны хэл</div><div class="seg" id="s-lang"><span class="on">Автомат</span><span>Англи</span><span>Хятад</span></div>
-    <button class="acc" id="dubb" onclick="dub()">▶ Дубляж хийх</button></div>
+    <div id="errbox"></div>
+    <button class="bad" id="stopb" onclick="post('stop')" style="display:none">■ Зогсоох</button>
+    <div class="row"><button class="acc" onclick="go('work','Дубляж')">🎙 Дубляж</button><button onclick="go('work','Татах')">📥 Татах</button></div>
+    <div class="row"><button onclick="go('work','Трейлер')">✂ Трейлер</button><button onclick="go('work','Постер')">🖼 Постер</button></div></div>
   <div class="card"><h3>🎬 Үр дүн</h3><div id="files" class="dim">Одоогоор алга</div><div id="viewer"></div></div>
   <div class="card"><h3>📄 Явц</h3><div id="log"></div></div>
 </section>
-<section class="page" id="p-dl">
-  <div class="card"><h3>📥 Холбоосоор татах</h3><div class="dim">YouTube эсвэл Telegram холбоос</div>
-    <input id="url" placeholder="https://youtu.be/...  ·  https://t.me/суваг/123" inputmode="url">
-    <button onclick="pasteUrl()">📋 Буулгах</button>
-    <div class="dim" style="margin-top:10px">Чанар</div><div class="seg" id="s-q"><span class="on">1080p</span><span>720p</span><span>480p</span></div>
-    <button class="acc" onclick="download()">⬇ Татах</button>
-    <div class="warn">⚠ Зөвхөн эрх бүхий видео татна уу. Бусдын киног зөвшөөрөлгүй татаж зарах нь зохиогчийн эрх зөрчинө.</div></div>
+<section class="page" id="p-work">
+  <div class="chips" id="wchips"></div>
+  <div id="wform" class="card">Ачаалж байна…</div>
 </section>
 <section class="page" id="p-movies">
   <div class="card"><h3>🎞 Кинонууд</h3><div class="dim">Сонгоход компьютер дээр ч сонгогдоно</div><div id="mlist">Ачаалж байна…</div></div>
-  <div class="card"><h3>✂ Трейлер</h3><div class="seg" id="s-tl"><span>30 сек</span><span class="on">60 сек</span><span>90 сек</span><span>2 мин</span></div>
-    <div class="seg" id="s-ta"><span>Хэвтээ 16:9</span><span class="on">Босоо 9:16</span><span>1:1</span></div>
-    <button onclick="trailer()">Трейлер гаргах</button></div>
-  <div class="card"><h3>🖼 Постер</h3><input id="ptitle" placeholder="Киноны нэр (монголоор)"><button onclick="poster()">Постер гаргах</button></div>
 </section>
 <section class="page" id="p-edit">
-  <div class="card"><h3>✎ Орчуулга засах</h3><div class="dim">Мөр дээр дарвал тэр хэсэг тоглоно. Зассан мөр автоматаар хадгалагдана.</div>
-    <video id="ev" controls playsinline preload="metadata"></video>
-    <button class="acc" onclick="post('regen').then(()=>go('home'))">🔊 Зассан мөрүүдийн дууг шинэчлэх</button></div>
+  <div class="card vsticky"><video id="ev" controls playsinline preload="metadata"></video>
+    <button class="acc" onclick="post('regen').then(j=>j&&j.ok&&go('home'))">🔊 Зассан мөрүүдийн дууг шинэчлэх</button></div>
+  <div class="card" id="charcard" style="display:none"><h3>🗣 Дүрүүдийн хоолой</h3><div class="dim">Хоолой солиход тэр дүрийн бүх мөрөнд үйлчилнэ</div><div id="chars"></div></div>
+  <div class="dim" style="margin:0 4px">Цаг дээр дарвал тэр хэсэг тоглоно. Зассан мөр автоматаар хадгалагдана.</div>
   <div id="lines" class="dim">Ачаалж байна…</div>
 </section>
 </main>
-<nav><a href="#" data-p="home" class="on"><span class="e">🏠</span>Нүүр</a><a href="#" data-p="dl"><span class="e">📥</span>Татах</a>
+<nav><a href="#" data-p="home" class="on"><span class="e">🏠</span>Нүүр</a><a href="#" data-p="work"><span class="e">⚙</span>Ажил</a>
 <a href="#" data-p="movies"><span class="e">🎞</span>Кино</a><a href="#" data-p="edit"><span class="e">✎</span>Орчуулга</a></nav>
 <div class="toast" id="toast"></div>
 <script>
 const P=new URLSearchParams(location.search);let T=P.get('t')||localStorage.getItem('cg_t')||'';if(T)localStorage.setItem('cg_t',T);
 const $=id=>document.getElementById(id);
-function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),2600)}
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('show'),2800)}
 async function api(p){const r=await fetch(p+(p.includes('?')?'&':'?')+'t='+encodeURIComponent(T));return r.json()}
-async function post(p,d){try{const r=await fetch('/api/'+p+'?t='+encodeURIComponent(T),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d||{})});const j=await r.json();toast(j.ok?(j.msg||'✓ Боллоо'):('✕ '+(j.error||'Алдаа')));refresh();return j}catch(e){toast('✕ Компьютертэй холбогдсонгүй')}}
-document.querySelectorAll('.seg').forEach(s=>s.querySelectorAll('span').forEach(x=>x.onclick=()=>{s.querySelectorAll('span').forEach(y=>y.classList.remove('on'));x.classList.add('on')}));
-const segv=id=>$(id).querySelector('.on').textContent;
+async function post(p,d,quiet){try{const r=await fetch('/api/'+p+'?t='+encodeURIComponent(T),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d||{})});const j=await r.json();if(!quiet||!j.ok)toast(j.ok?(j.msg||'✓ Боллоо'):('✕ '+(j.error||'Алдаа')));refresh();return j}catch(e){toast('✕ Компьютертэй холбогдсонгүй')}}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function furl(id){return '/f/'+id+'?t='+encodeURIComponent(T)+'&v='+Date.now()}
+function segHTML(vals,cur,cb){return '<div class="seg">'+vals.map(v=>'<span class="'+(v==cur?'on':'')+'" data-v="'+esc(v)+'">'+esc(v)+'</span>').join('')+'</div>'}
+function bindSeg(el,cb){el.querySelectorAll('span').forEach(x=>x.onclick=()=>{el.querySelectorAll('span').forEach(y=>y.classList.remove('on'));x.classList.add('on');cb(x.dataset.v)})}
 document.querySelectorAll('nav a').forEach(a=>a.onclick=e=>{e.preventDefault();go(a.dataset.p)});
-function go(p){document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.dataset.p==p));document.querySelectorAll('.page').forEach(x=>x.classList.toggle('on',x.id=='p-'+p));
- if(p=='movies')movies();if(p=='edit')lines();window.scrollTo(0,0)}
+let WPAGE='Дубляж';
+function go(p,sub){if(sub)WPAGE=sub;document.querySelectorAll('nav a').forEach(a=>a.classList.toggle('on',a.dataset.p==p));document.querySelectorAll('.page').forEach(x=>x.classList.toggle('on',x.id=='p-'+p));
+ if(p=='movies')movies();if(p=='edit')lines();if(p=='work')forms();window.scrollTo(0,0)}
 let ST={},lastFiles='';
 async function refresh(){try{const s=await api('/api/state');ST=s;$('conn').textContent='● холбогдсон';$('conn').style.color='var(--good)';
  $('movie').textContent=s.video_name||'— Кино сонгоогүй —';$('chips').innerHTML=(s.chips||[]).map(c=>'<span class="chip">'+c+'</span>').join('');
  $('barv').style.width=Math.round((s.bar||0)*100)+'%';$('step').textContent=s.step||'Бэлэн';$('step').style.color=s.step_color||'';$('pct').textContent=s.pct||'';
- $('stopb').style.display=s.running?'block':'none';$('dubb').disabled=!!s.running;
+ $('stopb').style.display=s.running?'block':'none';
+ const err=(s.step_color||'').includes('bad');const eb=$('errbox');
+ if(err){const L=s.log||[];let i=L.length-1;while(i>0&&!/Traceback|Алдаа|Error|error|❌|✖/.test(L[i]))i--;eb.textContent=L.slice(Math.max(0,i-2),i+14).join('\n');eb.style.display='block'}else eb.style.display='none';
  const lg=$('log');const atEnd=lg.scrollTop+lg.clientHeight>=lg.scrollHeight-20;lg.textContent=(s.log||[]).join('\n');if(atEnd)lg.scrollTop=lg.scrollHeight;
- const fk=JSON.stringify(s.files);if(fk!=lastFiles){lastFiles=fk;$('files').innerHTML=(s.files||[]).length?s.files.map(f=>'<button onclick="view('+f.id+',\''+f.kind+'\')">'+(f.kind=='.png'?'🖼 ':'▶ ')+esc(f.label)+'</button>').join(''):'Одоогоор алга'}
+ const fk=JSON.stringify(s.files);if(fk!=lastFiles){lastFiles=fk;$('files').innerHTML=(s.files||[]).length?s.files.map(f=>'<button onclick="view('+f.id+',\''+f.kind+'\')">'+(f.kind=='.png'||f.kind=='.jpg'?'🖼 ':'▶ ')+esc(f.label)+'</button>').join(''):'Одоогоор алга'}
 }catch(e){$('conn').textContent='○ холбоо тасарсан';$('conn').style.color='var(--bad)'}}
-function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-function furl(id){return '/f/'+id+'?t='+encodeURIComponent(T)+'&v='+Date.now()}
-function view(id,k){$('viewer').innerHTML=k=='.png'?'<img class="res" src="'+furl(id)+'">':'<video controls playsinline autoplay src="'+furl(id)+'"></video><div class="dim" style="margin-top:6px">MKV тоглохгүй бол компьютер дээр MP4 болгоно уу.</div>'}
-function dub(){post('dub',{full:segv('s-len').startsWith('Бүтэн'),lang:segv('s-lang')})}
-async function pasteUrl(){try{$('url').value=await navigator.clipboard.readText()}catch(e){toast('Холбоосыг гараар буулгана уу')}}
-function download(){const u=$('url').value.trim();if(!/^https?:\/\//.test(u))return toast('Холбоос буруу байна');post('download',{url:u,quality:segv('s-q')}).then(j=>j&&j.ok&&go('home'))}
-function trailer(){post('trailer',{length:segv('s-tl'),aspect:segv('s-ta')}).then(j=>j&&j.ok&&go('home'))}
-function poster(){const t=$('ptitle').value.trim();if(!t)return toast('Киноны нэрийг бичнэ үү');post('poster',{title:t}).then(j=>j&&j.ok&&go('home'))}
+function view(id,k){$('viewer').innerHTML=(k=='.png'||k=='.jpg')?'<img class="res" src="'+furl(id)+'"><a href="'+furl(id)+'" download><button>⬇ Утсанд хадгалах</button></a>':'<video controls playsinline autoplay src="'+furl(id)+'"></video><a href="'+furl(id)+'" download><button>⬇ Утсанд хадгалах</button></a>'}
+/* ---------- Ажил: компьютерийн хуудсуудын тохиргоо ---------- */
+let FORMS=null;
+async function forms(){const f=await api('/api/forms');if(!f.ok){$('wform').textContent=f.error;return}FORMS=f;
+ const names=f.pages.map(p=>p.page).concat(['Огтлох']);
+ $('wchips').innerHTML=names.map(n=>'<span class="'+(n==WPAGE?'on':'')+'" data-n="'+n+'">'+n+'</span>').join('');
+ $('wchips').querySelectorAll('span').forEach(x=>x.onclick=()=>{WPAGE=x.dataset.n;forms()});
+ if(WPAGE=='Огтлох')return cutForm();
+ const pg=f.pages.find(p=>p.page==WPAGE);let h='<h3>'+esc(pg.title)+'</h3>';
+ if(WPAGE!='Татах')h+='<div class="dim">Кино: <b>'+esc(f.video||'— сонгоогүй (Кино цэснээс сонгоно)')+'</b>'+(f.dubbed?' · 🎙 дубляжтай':'')+'</div>';
+ if(WPAGE=='Лого'||WPAGE=='Трейлер'||WPAGE=='Постер')h+='<div class="dim">Лого: '+(f.logo?esc(f.logo):'сонгоогүй (компьютер дээр Лого цэснээс сонгоно)')+'</div>';
+ pg.fields.forEach((x,i)=>{h+='<div data-i="'+i+'">';
+  if(x.type=='seg')h+='<div class="lbl">'+esc(x.label)+'</div>'+segHTML(x.values,x.value);
+  else if(x.type=='bool')h+='<div class="tog'+(x.value?' on':'')+'"><i></i><span>'+esc(x.label)+'</span></div>';
+  else if(x.type=='slider')h+='<div class="lbl">'+esc(x.label)+': <b class="sv">'+fmt(x)+'</b></div><input type="range" min="'+x.min+'" max="'+x.max+'" step="'+x.step+'" value="'+x.value+'">';
+  else h+='<div class="lbl">'+esc(x.label)+'</div><input type="text" value="'+esc(x.value)+'"'+(x.k=='dl_url'?' inputmode="url" placeholder="https://..."':'')+'>';
+  h+='</div>'});
+ h+='<button class="acc" id="runb">'+esc(pg.button)+'</button>';
+ if(WPAGE=='Татах')h+='<div class="warn">⚠ Зөвхөн эрх бүхий видео татна уу.</div>';
+ if(WPAGE=='Дубляж')h+='<div class="dim" style="margin-top:8px">API түлхүүр, хадмал файл, хоолойн тохиргоог компьютер дээр оруулна.</div>';
+ $('wform').innerHTML=h;
+ pg.fields.forEach((x,i)=>{const el=$('wform').querySelector('[data-i="'+i+'"]');
+  if(x.type=='seg')bindSeg(el.querySelector('.seg'),v=>{x.value=v;post('set',{k:x.k,v},1)});
+  else if(x.type=='bool'){const t=el.querySelector('.tog');t.onclick=()=>{x.value=!x.value;t.classList.toggle('on',x.value);post('set',{k:x.k,v:x.value},1)}}
+  else if(x.type=='slider'){const r=el.querySelector('input');r.oninput=()=>{x.value=+r.value;el.querySelector('.sv').textContent=fmt(x)};r.onchange=()=>post('set',{k:x.k,v:+r.value},1)}
+  else{const inp=el.querySelector('input');inp.onchange=()=>post('set',{k:x.k,v:inp.value},1)}});
+ $('runb').onclick=async()=>{const a=document.activeElement;if(a&&a.blur)a.blur();await new Promise(r=>setTimeout(r,300));const j=await post('run',{page:WPAGE});if(j&&j.ok)go('home')}}
+function fmt(x){return x.max<=1.5?Math.round(x.value*100)+'%':Math.round(x.value)}
+function cutForm(){const vids=(ST.files||[]).filter(f=>f.kind!='.png'&&f.kind!='.jpg');
+ let h='<h3>✂ Огтлох</h3><div class="dim">Видеог тоглуулж байгаад «[ Эхлэл», «Төгсгөл ]» дарж хэсгүүдээ тэмдэглэнэ.</div>'+
+ '<div class="lbl">Аль видеог</div>'+segHTML(['Эх кино','Монгол дубляж'],'Эх кино')+
+ '<video id="cv" controls playsinline preload="metadata" style="margin-top:10px"></video>'+
+ '<div class="row"><button id="cs">[ Эхлэл</button><button id="ce">Төгсгөл ]</button></div>'+
+ '<div class="lbl">Хэсгүүд (мөр бүрт нэг, жишээ: 1:20-3:45)</div><textarea id="cseg" rows="4"></textarea>'+
+ '<div class="lbl">Юу хийх</div>'+segHTML(['Хэсгүүдийг авах','Хэсгүүдийг хасах'],'Хэсгүүдийг авах')+
+ '<button class="acc" id="cgo">✂ Огтлох</button>';$('wform').innerHTML=h;
+ const segs=$('wform').querySelectorAll('.seg');let src='orig',mode='keep',st=null;
+ const pick=()=>{const f=src=='orig'?vids.find(f=>f.label.startsWith('Эх')):(vids.find(f=>f.label.startsWith('Монгол')&&!f.label.includes('_test'))||vids.find(f=>f.label.startsWith('Монгол')));if(f)$('cv').src=furl(f.id);else{$('cv').removeAttribute('src');toast(src=='orig'?'Эх кино олдсонгүй':'Дубляжтай хувилбар олдсонгүй')}};
+ bindSeg(segs[0],v=>{src=v=='Эх кино'?'orig':'dub';pick()});bindSeg(segs[1],v=>mode=v.includes('хасах')?'remove':'keep');pick();
+ const tf=t=>{t=Math.max(0,t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=(t%60).toFixed(1);return (h?h+':'+String(m).padStart(2,'0'):m)+':'+(s<10?'0':'')+s};
+ $('cs').onclick=()=>{st=$('cv').currentTime;toast('Эхлэл: '+tf(st))};
+ $('ce').onclick=()=>{const e=$('cv').currentTime;if(st==null||e<=st)return toast('Эхлээд «[ Эхлэл» дарна уу');$('cseg').value+=($('cseg').value&&!$('cseg').value.endsWith('\n')?'\n':'')+tf(st)+'-'+tf(e);st=null};
+ $('cgo').onclick=async()=>{const j=await post('cut',{source:src,mode,segments:$('cseg').value});if(j&&j.ok)go('home')}}
+/* ---------- Кино ---------- */
 async function movies(){const m=await api('/api/movies');if(!m.ok){$('mlist').textContent=m.error;return}
  $('mlist').innerHTML=m.items.length?m.items.map((x,i)=>'<div class="movie'+(x.sel?' sel':'')+'" onclick="pick('+i+')"><div class="ic">'+(x.dub?'🎙':'🎬')+'</div><div><div class="nm">'+esc(x.name)+'</div><div class="dim">'+x.info+'</div></div></div>').join(''):'<div class="dim">Татсан кино алга</div>';window._m=m.items}
 function pick(i){post('select',{path:window._m[i].path}).then(j=>j&&j.ok&&go('home'))}
-let LN=[];
-async function lines(){const d=await api('/api/lines');if(!d.ok){$('lines').innerHTML='<div class="card dim">'+esc(d.error)+'</div>';$('ev').removeAttribute('src');return}
- LN=d.lines;if(d.video!=null&&$('ev').dataset.v!=d.video_key){$('ev').src=furl(d.video);$('ev').dataset.v=d.video_key}
- $('lines').innerHTML=LN.map((l,k)=>'<div class="line" id="ln'+k+'"><div class="t" onclick="seek('+k+')">▶ '+l.ts+' · '+esc(l.speaker||'')+'</div><div class="o">'+esc(l.orig)+'</div><textarea data-k="'+k+'" onchange="saveLine(this)">'+esc(l.mn)+'</textarea></div>').join('')}
-function seek(k){const v=$('ev');if(!v.src)return;v.currentTime=LN[k].start;v.play()}
-async function saveLine(el){const k=+el.dataset.k;const j=await post('line',{i:LN[k].i,mn:el.value});if(j&&j.ok){LN[k].mn=el.value;$('ln'+k).classList.add('saved')}}
+/* ---------- Орчуулга ---------- */
+let LN=[],EM=[],VO=[];
+async function lines(){const d=await api('/api/lines');if(!d.ok){$('lines').innerHTML='<div class="card dim">'+esc(d.error)+'</div>';$('charcard').style.display='none';$('ev').removeAttribute('src');return}
+ LN=d.lines;EM=d.emos;VO=d.voices;if(d.video!=null&&$('ev').dataset.v!=d.video_key){$('ev').src=furl(d.video);$('ev').dataset.v=d.video_key}
+ $('charcard').style.display=d.chars.length?'block':'none';
+ $('chars').innerHTML=d.chars.map((c,k)=>'<div class="char"><b>'+esc(c.name)+' <span class="dim">('+c.lines+')</span></b><select data-c="'+k+'"><option value="">— автомат —</option>'+VO.map(v=>'<option value="'+v[0]+'"'+(v[0]==c.voice?' selected':'')+'>'+esc(v[1])+'</option>').join('')+'</select></div>').join('');
+ $('chars').querySelectorAll('select').forEach(sel=>sel.onchange=()=>{if(sel.value)post('voice',{name:d.chars[+sel.dataset.c].name,code:sel.value})});
+ const emo=cur=>'<select class="em">'+EM.map(e=>'<option value="'+e[0]+'"'+(e[0]==cur?' selected':'')+'>'+esc(e[1])+'</option>').join('')+'</select>';
+ $('lines').innerHTML=LN.map((l,k)=>'<div class="line" id="ln'+k+'" data-k="'+k+'"><div class="t"><span onclick="seek('+k+')">▶ '+l.ts+'</span><input class="sp" value="'+esc(l.speaker)+'" placeholder="Дүр">'+emo(l.emo)+'</div><div class="o">'+esc(l.orig)+'</div><textarea>'+esc(l.mn)+'</textarea></div>').join('');
+ $('lines').querySelectorAll('.line').forEach(el=>{const k=+el.dataset.k;
+  el.querySelector('textarea').onchange=e=>save(k,{mn:e.target.value});el.querySelector('.em').onchange=e=>save(k,{emo:e.target.value});el.querySelector('.sp').onchange=e=>save(k,{speaker:e.target.value})})}
+function seek(k){const v=$('ev');if(!v.src)return toast('Дубляжтай видео олдсонгүй');v.currentTime=LN[k].start;v.play()}
+async function save(k,d){d.i=LN[k].i;const j=await post('line',d,1);if(j&&j.ok){Object.assign(LN[k],d);$('ln'+k).classList.add('saved');toast('✓ Хадгаллаа')}}
 $('ev').ontimeupdate=()=>{const t=$('ev').currentTime;LN.forEach((l,k)=>{const e=$('ln'+k);if(e)e.classList.toggle('now',t>=l.start&&t<l.end)})};
 refresh();setInterval(refresh,1500);
 </script></body></html>"""

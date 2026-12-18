@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 from pathlib import Path
+import tkinter as tk
 from tkinter import filedialog
 import inapp as messagebox
 
@@ -80,7 +81,7 @@ STEPS = {
 }
 
 ctk.set_appearance_mode("dark")
-VERSION = "3.6"
+VERSION = "3.7"
 SIDE = "#101217"
 
 
@@ -1868,6 +1869,168 @@ class App(ctk.CTk):
     def _busy(self):
         return {"ok": False, "error": "Өөр ажил явагдаж байна — дуусахыг хүлээнэ үү"} if self.proc else None
 
+    REMOTE_FORMS = [
+        ("Дубляж", "🎙 Монгол дубляж", "▶ Дубляж хийх", [
+            ("len_seg", "Хэмжээ"), ("lang_seg", "Киноны хэл"), ("engine_seg", "Орчуулагч"),
+            ("whisper_seg", "Хадмалгүй үед ярианаас бичих"), ("mode_seg", "Эх дуу"),
+            ("bg_vol", "Арын дууны чанга (%)"), ("vo_vol", "Монгол хоолойн чанга (%)"),
+            ("pros_var", "Эх жүжигчний өнгө, сэтгэл хөдлөлийг дуурайх")]),
+        ("Татах", "📥 Холбоосоор татах", "⬇ Татах", [
+            ("dl_url", "YouTube / Telegram холбоос"), ("dl_q", "Чанар"), ("dl_pref", "Хадмал хоёулаа байвал"),
+            ("dl_subs", "Хадмалыг хамт татах"), ("dl_auto", "Хадмал байхгүй бол автомат хадмал")]),
+        ("Трейлер", "✂ Трейлер", "▶ Трейлер гаргах", [
+            ("tr_len", "Урт"), ("tr_aspect", "Хэлбэр"), ("tr_audio", "Дуу"),
+            ("tr_logo", "Лого нэмэх"), ("tr_end", "Төгсгөлд нэр, үнэ бүхий зураг")]),
+        ("Постер", "🖼 Постер", "▶ Постер гаргах", [
+            ("p_title", "Киноны нэр (монголоор)"), ("p_sub", "Төрөл, он"), ("p_price", "Үнэ"),
+            ("p_contact", "Холбоо барих"), ("p_size", "Хэмжээ"), ("p_method", "Арга"),
+            ("p_prompt", "Gemini-д хүсэлт (заавал биш)"), ("p_textmode", "Бичвэр")]),
+        ("Лого", "◎ Кинонд лого нэмэх", "▶ Кинонд лого нэмэх", [
+            ("lg_pos", "Байрлал"), ("lg_size", "Хэмжээ"), ("lg_op", "Тунгалаг байдал"),
+            ("brand", "Лого байхгүй үед бичих нэр")]),
+    ]
+    _BOOL_CFG = {"pros_var": "prosody"}
+
+    def _field(self, k, label):
+        w = getattr(self, k)
+        if isinstance(w, ctk.CTkSegmentedButton):
+            return {"k": k, "label": label, "type": "seg", "values": list(w.cget("values")), "value": w.get()}
+        if isinstance(w, ctk.CTkSlider):
+            lo, hi = float(w.cget("from_")), float(w.cget("to"))
+            return {"k": k, "label": label, "type": "slider", "min": lo, "max": hi,
+                    "step": (hi - lo) / (w.cget("number_of_steps") or 100), "value": float(w.get())}
+        if isinstance(w, (ctk.BooleanVar, tk.BooleanVar)):
+            return {"k": k, "label": label, "type": "bool", "value": bool(w.get())}
+        return {"k": k, "label": label, "type": "text", "value": w.get()}
+
+    def remote_forms(self):
+        out = []
+        for page, title, btn, fields in self.REMOTE_FORMS:
+            out.append({"page": page, "title": title, "button": btn,
+                        "fields": [self._field(k, lb) for k, lb in fields]})
+        logo = self.logo_var.get().strip()
+        return {"ok": True, "pages": out, "logo": Path(logo).name if logo else "",
+                "video": Path(self.video_var.get()).name if self.video_var.get().strip() else "",
+                "dubbed": bool(self.video_var.get().strip() and Path(self.video_var.get()).exists()
+                               and self._dubbed(self.video_var.get().strip()))}
+
+    def remote_set(self, d):
+        k, v = d.get("k"), d.get("v")
+        allowed = {f for _, _, _, fs in self.REMOTE_FORMS for f, _ in fs}
+        if k not in allowed:
+            return {"ok": False, "error": "Тохиргоо олдсонгүй"}
+        w = getattr(self, k)
+        try:
+            if isinstance(w, ctk.CTkSegmentedButton):
+                if v not in w.cget("values"):
+                    return {"ok": False, "error": "Буруу утга"}
+                w.set(v)
+                if getattr(w, "_command", None):
+                    w._command(v)
+            elif isinstance(w, ctk.CTkSlider):
+                w.set(float(v))
+                if getattr(w, "_command", None):
+                    w._command(float(v))
+            elif isinstance(w, (ctk.BooleanVar, tk.BooleanVar)):
+                w.set(bool(v))
+                if k in self._BOOL_CFG:
+                    self._remember(self._BOOL_CFG[k], bool(v))
+            else:
+                w.set(str(v)[:2000])
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "msg": "✓"}
+
+    def _auto_dialogs(self, fn):
+        """Утаснаас эхлүүлэхэд компьютер дээр асуулт гаргахгүй: «Тийм» гэж үзэж, анхааруулгыг утас руу буцаана."""
+        g = globals()
+        real = g["messagebox"]
+        msgs = []
+
+        class Auto:
+            def __getattr__(_, n):
+                if n.startswith("ask"):
+                    return lambda *a, **kw: True
+                return lambda title=None, message=None, *a, **kw: msgs.append(message or title)
+        g["messagebox"] = Auto()
+        try:
+            fn()
+        finally:
+            g["messagebox"] = real
+        return msgs
+
+    def remote_run(self, d):
+        page = d.get("page")
+        if page not in {p for p, *_ in self.REMOTE_FORMS}:
+            return {"ok": False, "error": "Хэсэг олдсонгүй"}
+        b = self._busy()
+        if b:
+            return b
+        if page != "Татах":
+            nv = self._need_video()
+            if nv:
+                return nv
+        self.tabs.set(page); self.on_tab()
+        msgs = self._auto_dialogs(self.start)
+        if not self.proc:
+            return {"ok": False, "error": (msgs[0] if msgs else "Эхэлсэнгүй").replace("\n", " ")}
+        return {"ok": True, "msg": "▶ Эхэллээ — Нүүр хэсэгт явц харагдана"}
+
+    def remote_cut(self, d):
+        b = self._busy() or self._need_video()
+        if b:
+            return b
+
+        def sec(t):
+            t = t.strip().replace(",", ".")
+            parts = [float(x) for x in t.split(":")]
+            v = 0.0
+            for x in parts:
+                v = v * 60 + x
+            return v
+        try:
+            segs = []
+            for part in str(d.get("segments", "")).replace(";", "\n").replace(",", "\n").splitlines():
+                if part.strip():
+                    a, b2 = part.split("-")
+                    s0, s1 = sec(a), sec(b2)
+                    if s1 <= s0:
+                        raise ValueError(part)
+                    segs.append(f"{s0:g}-{s1:g}")
+            if not segs:
+                raise ValueError("хоосон")
+        except Exception:
+            return {"ok": False, "error": "Хугацааг «1:20-3:45» хэлбэрээр, мөр бүрт нэг хэсэг бичнэ үү"}
+        v = self.video_var.get().strip()
+        src = (self._dubbed(v) or v) if d.get("source") == "dub" else v
+        cmd = engine_cmd("tools") + ["cut", "--video", src, "--segments", ",".join(segs),
+                                     "--mode", "remove" if d.get("mode") == "remove" else "keep"]
+        self.write(f"📱 Утаснаас огтлох: {Path(src).name}  {', '.join(segs)}\n")
+        self._launch(cmd)
+        return {"ok": True, "msg": "✂ Огтолж эхэллээ"}
+
+    def remote_set_voice(self, d):
+        import json
+        if self._need_video():
+            return self._need_video()
+        w, _, _ = self._remote_tr()
+        from editor import VOICE_NAMES
+        name, code = str(d.get("name", "")), str(d.get("code", ""))
+        if code not in VOICE_NAMES:
+            return {"ok": False, "error": "Хоолой олдсонгүй"}
+        p = w / "characters.json"
+        try:
+            ch = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+        except Exception:
+            ch = {}
+        c = ch.setdefault(name, {"gender": "f" if code.startswith("F") else "m", "age": "adult", "lines": 0})
+        c["voice"] = code
+        c["manual"] = True
+        tmp = Path(str(p) + ".tmp")
+        tmp.write_text(json.dumps(ch, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, p)
+        return {"ok": True, "msg": f"✓ {name} → {VOICE_NAMES[code]}"}
+
     def remote_movies(self):
         from remote import VIDEO_EXT
         import time as _t
@@ -2002,8 +2165,20 @@ class App(ctk.CTk):
             k = str(sg.get("i"))
             t = tr.get(k, {})
             lines.append({"i": k, "start": sg["start"], "end": sg["end"], "ts": ts(sg["start"]),
-                          "orig": sg.get("text", ""), "mn": t.get("mn", ""), "speaker": t.get("speaker", "")})
-        return {"ok": True, "lines": lines, "video": vid, "video_key": key}
+                          "orig": sg.get("text", ""), "mn": t.get("mn", ""), "speaker": t.get("speaker", ""),
+                          "emo": t.get("emotion", "neutral")})
+        from editor import VOICE_NAMES, EMO_MN
+        try:
+            ch = json.loads((w / "characters.json").read_text(encoding="utf-8"))
+        except Exception:
+            ch = {}
+        cnt = {}
+        for l in lines:
+            cnt[l["speaker"]] = cnt.get(l["speaker"], 0) + 1
+        chars = [{"name": n, "voice": (ch.get(n) or {}).get("voice", ""), "lines": c}
+                 for n, c in sorted(cnt.items(), key=lambda x: -x[1]) if n]
+        return {"ok": True, "lines": lines, "video": vid, "video_key": key, "chars": chars,
+                "voices": [[k2, v2] for k2, v2 in VOICE_NAMES.items()], "emos": [[k2, v2] for k2, v2 in EMO_MN.items()]}
 
     def remote_save_line(self, d):
         import json
@@ -2015,8 +2190,15 @@ class App(ctk.CTk):
         except Exception:
             return {"ok": False, "error": "Орчуулгын файл олдсонгүй"}
         k = str(d.get("i"))
-        mn = " ".join(str(d.get("mn", "")).split())
-        tr.setdefault(k, {"gender": "m", "age": "adult"})["mn"] = mn
+        t = tr.setdefault(k, {"gender": "m", "age": "adult"})
+        if "mn" in d:
+            t["mn"] = " ".join(str(d.get("mn", "")).split())
+        if d.get("emo"):
+            from editor import EMO_MN
+            if d["emo"] in EMO_MN:
+                t["emotion"] = d["emo"]
+        if "speaker" in d:
+            t["speaker"] = str(d["speaker"]).strip()[:60]
         tmp = Path(str(trp) + ".tmp")
         tmp.write_text(json.dumps(tr, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(tmp, trp)
